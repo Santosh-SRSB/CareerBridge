@@ -259,10 +259,7 @@ export class BillingService {
         },
       };
     } catch (err) {
-      await this.prisma.employerPayment.update({
-        where: { id: payment.id },
-        data: { status: 'FAILED' },
-      });
+      await this.noteFailedPayment(payment.id, 'Checkout could not be started. No money was captured.');
       this.log.error(`Razorpay order create failed for payment ${payment.id}`, err as Error);
       throw new ServiceUnavailableException({
         code: SharedError.BUSINESS_RULE_VIOLATION,
@@ -404,7 +401,45 @@ export class BillingService {
     return { ...payload, pending: false as const };
   }
 
-  /** Razorpay webhook: payment.captured (idempotent via event ledger). */
+  /**
+   * Employer checkout reported a failure. Status changes only after Razorpay
+   * shows a failed attempt and no captured payment on the same order.
+   */
+  async reportCheckoutFailure(userId: string, paymentId: string) {
+    const employer = await this.requireEmployer(userId);
+    const payment = await this.prisma.employerPayment.findFirst({
+      where: { id: paymentId, employerId: employer.id },
+    });
+    if (!payment) {
+      throw new NotFoundException({
+        code: SharedError.RESOURCE_NOT_FOUND,
+        message: 'Payment was not found',
+      });
+    }
+    if (payment.status === 'PAID' || payment.status === 'REFUNDED') {
+      return { ok: true as const, status: payment.status, changed: false as const };
+    }
+    if (!payment.razorpayOrderId) {
+      return { ok: true as const, status: payment.status, changed: false as const };
+    }
+    const items = await fetchRazorpayOrderPayments(payment.razorpayOrderId);
+    const captured = items.find((p) => p.status === 'captured' || p.status === 'authorized');
+    if (captured) {
+      return { ok: true as const, status: payment.status, changed: false as const };
+    }
+    const failed = items.find((p) => p.status === 'failed');
+    if (!failed) {
+      return { ok: true as const, status: payment.status, changed: false as const };
+    }
+    const reason =
+      (typeof failed.error_description === 'string' && failed.error_description.trim()) ||
+      (typeof failed.error_reason === 'string' && failed.error_reason.trim()) ||
+      'Payment was declined.';
+    await this.noteFailedPayment(payment.id, reason, failed.id);
+    return { ok: true as const, status: 'FAILED' as const, changed: true as const };
+  }
+
+  /** Razorpay webhook: captured, failed, and refund events (idempotent via event ledger). */
   async handleWebhook(
     rawBody: Buffer | undefined,
     signature: string | undefined,
@@ -423,7 +458,10 @@ export class BillingService {
     let event: {
       event?: string;
       created_at?: number;
-      payload?: { payment?: { entity?: Record<string, unknown> } };
+      payload?: {
+        payment?: { entity?: Record<string, unknown> };
+        refund?: { entity?: Record<string, unknown> };
+      };
     };
     try {
       event = JSON.parse(rawBody.toString('utf8'));
@@ -431,31 +469,45 @@ export class BillingService {
       throw new BadRequestException({ code: SharedError.VALIDATION_ERROR, message: 'Invalid JSON' });
     }
 
-    if (event.event !== 'payment.captured') {
+    const eventName = String(event.event || '');
+    const handled = new Set([
+      'payment.captured',
+      'payment.failed',
+      'refund.processed',
+      'refund.created',
+      'payment.refunded',
+    ]);
+    if (!handled.has(eventName)) {
       return { ok: true, ignored: true };
     }
 
-    const entity = event.payload?.payment?.entity;
-    const orderId = typeof entity?.order_id === 'string' ? entity.order_id : '';
-    const paymentId = typeof entity?.id === 'string' ? entity.id : '';
-    if (!orderId || !paymentId) return { ok: true, ignored: true };
+    const paymentEntity = event.payload?.payment?.entity;
+    const refundEntity = event.payload?.refund?.entity;
+    const orderId =
+      (typeof paymentEntity?.order_id === 'string' && paymentEntity.order_id) ||
+      (typeof refundEntity?.order_id === 'string' && refundEntity.order_id) ||
+      '';
+    const razorpayPaymentId =
+      (typeof paymentEntity?.id === 'string' && paymentEntity.id) ||
+      (typeof refundEntity?.payment_id === 'string' && refundEntity.payment_id) ||
+      '';
+    if (!orderId && !razorpayPaymentId) return { ok: true, ignored: true };
 
     const eventId =
       (eventIdHeader || '').trim() ||
-      `payment.captured:${paymentId}:${event.created_at ?? 'na'}`;
+      `${eventName}:${razorpayPaymentId || orderId}:${event.created_at ?? 'na'}`;
 
     try {
       await this.prisma.razorpayWebhookEvent.create({
         data: {
           id: randomUUID(),
           eventId,
-          eventType: 'payment.captured',
-          paymentId,
-          orderId,
+          eventType: eventName,
+          paymentId: razorpayPaymentId || null,
+          orderId: orderId || null,
         },
       });
     } catch (err: unknown) {
-      // Duplicate event id → already processed.
       if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'P2002') {
         return { ok: true, duplicate: true };
       }
@@ -463,19 +515,119 @@ export class BillingService {
     }
 
     const payment = await this.prisma.employerPayment.findFirst({
-      where: { razorpayOrderId: orderId },
+      where: orderId
+        ? { razorpayOrderId: orderId }
+        : { razorpayPaymentId },
     });
-    if (!payment?.planId) return { ok: true, ignored: true };
-    if (payment.status === 'PAID') return { ok: true, alreadyPaid: true };
+    if (!payment) return { ok: true, ignored: true };
 
-    await this.activatePaidSubscription({
-      paymentId: payment.id,
-      employerId: payment.employerId,
-      planId: payment.planId,
-      razorpayPaymentId: paymentId,
-      razorpayOrderId: orderId,
+    if (eventName === 'payment.captured') {
+      if (!payment.planId) return { ok: true, ignored: true };
+      if (payment.status === 'PAID') return { ok: true, alreadyPaid: true };
+      await this.activatePaidSubscription({
+        paymentId: payment.id,
+        employerId: payment.employerId,
+        planId: payment.planId,
+        razorpayPaymentId: razorpayPaymentId || payment.razorpayPaymentId || '',
+        razorpayOrderId: orderId || payment.razorpayOrderId || '',
+      });
+      return { ok: true };
+    }
+
+    if (eventName === 'payment.failed') {
+      if (payment.status === 'PAID' || payment.status === 'REFUNDED') {
+        return { ok: true, ignored: true };
+      }
+      const reason =
+        (typeof paymentEntity?.error_description === 'string' && paymentEntity.error_description.trim()) ||
+        (typeof paymentEntity?.error_reason === 'string' && paymentEntity.error_reason.trim()) ||
+        'Payment was declined.';
+      await this.noteFailedPayment(payment.id, reason, razorpayPaymentId || null);
+      return { ok: true, failed: true };
+    }
+
+    await this.noteRefundedPayment(payment.id, 'Payment refunded.');
+    return { ok: true, refunded: true };
+  }
+
+  /** Never downgrades a captured payment. Failure note is not a tax invoice. */
+  private async noteFailedPayment(paymentId: string, reasonRaw: string, razorpayPaymentId?: string | null) {
+    const payment = await this.prisma.employerPayment.findUnique({ where: { id: paymentId } });
+    if (!payment || payment.status === 'PAID' || payment.status === 'REFUNDED') return;
+    const reason = this.safePaymentNote(reasonRaw);
+    const description = this.mergePaymentNote(payment.description, `Failed: ${reason}`);
+    await this.prisma.employerPayment.update({
+      where: { id: payment.id },
+      data: {
+        status: 'FAILED',
+        description,
+        ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
+      },
     });
-    return { ok: true };
+    if (payment.planId) {
+      try {
+        await this.issueStatusDocument({
+          paymentId: payment.id,
+          employerId: payment.employerId,
+          planId: payment.planId,
+          status: 'FAILED',
+          linePrefix: `PAYMENT NOT RECEIVED — not a tax invoice. ${reason}`,
+        });
+      } catch (err) {
+        this.log.error(`Failure note failed for payment ${payment.id}`, err as Error);
+      }
+    }
+    await this.notifyPaymentOutcome(payment.employerId, {
+      planId: payment.planId,
+      amountPaise: payment.amountPaise,
+      status: 'FAILED',
+      reason,
+    });
+  }
+
+  /** Refund revokes only the subscription unlocked by this payment. Admin grants stay. */
+  private async noteRefundedPayment(paymentId: string, reasonRaw: string) {
+    const payment = await this.prisma.employerPayment.findUnique({ where: { id: paymentId } });
+    if (!payment || payment.status === 'REFUNDED') return;
+    if (payment.status !== 'PAID') return;
+    const reason = this.safePaymentNote(reasonRaw);
+    const description = this.mergePaymentNote(payment.description, `Refunded: ${reason}`);
+    await this.prisma.employerPayment.update({
+      where: { id: payment.id },
+      data: { status: 'REFUNDED', description },
+    });
+    await this.prisma.employerSubscription.updateMany({
+      where: { paymentId: payment.id, status: 'ACTIVE' },
+      data: { status: 'EXPIRED' },
+    });
+    if (payment.planId) {
+      try {
+        await this.markInvoiceRefunded(payment.id, reason);
+      } catch (err) {
+        this.log.error(`Refund note failed for payment ${payment.id}`, err as Error);
+      }
+    }
+    await this.notifyPaymentOutcome(payment.employerId, {
+      planId: payment.planId,
+      amountPaise: payment.amountPaise,
+      status: 'REFUNDED',
+      reason,
+    });
+  }
+
+  private safePaymentNote(raw: string) {
+    return String(raw || '')
+      .replace(/[\u0000-\u001F<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240) || 'Payment was not completed.';
+  }
+
+  private mergePaymentNote(existing: string | null, note: string) {
+    const base = String(existing || '').trim();
+    if (!base) return note.slice(0, 500);
+    if (base.includes(note)) return base.slice(0, 500);
+    return `${base} · ${note}`.slice(0, 500);
   }
 
   private async activatePaidSubscription(input: {
@@ -581,6 +733,88 @@ export class BillingService {
     });
   }
 
+  /** Failure / non-capture note. Reuses one row per payment; never a second tax invoice. */
+  private async issueStatusDocument(input: {
+    paymentId: string;
+    employerId: string;
+    planId: string;
+    status: 'FAILED';
+    linePrefix: string;
+  }) {
+    const existing = await this.prisma.employerInvoice.findUnique({
+      where: { paymentId: input.paymentId },
+    });
+    if (existing) {
+      if (existing.status === 'ISSUED' || existing.status === 'REFUNDED') return existing;
+      return this.prisma.employerInvoice.update({
+        where: { id: existing.id },
+        data: {
+          status: input.status,
+          lineDescription: input.linePrefix.slice(0, 500),
+        },
+      });
+    }
+    const payment = await this.prisma.employerPayment.findUnique({ where: { id: input.paymentId } });
+    const employer = await this.prisma.employer.findUnique({
+      where: { id: input.employerId },
+      include: { company: true },
+    });
+    if (!payment || !employer) return null;
+    const buyerGstin = this.decryptEmployerGstin(employer.gstNumber);
+    const stateHint = [employer.state, employer.city].filter(Boolean).join(' ');
+    const taxable = payment.taxablePaise ?? 0;
+    const gst = computeSubscriptionGst(Math.max(taxable, 1), buyerGstin, stateHint);
+    return this.prisma.$transaction(async (tx) => {
+      const invoiceNumber = await this.nextInvoiceNumber(tx);
+      return tx.employerInvoice.create({
+        data: {
+          id: randomUUID(),
+          invoiceNumber,
+          paymentId: input.paymentId,
+          employerId: input.employerId,
+          planId: input.planId,
+          sacCode: gst.sac,
+          sellerName: SRSB_INVOICE_SELLER.legalName,
+          sellerGstin: SRSB_INVOICE_SELLER.gstin,
+          sellerAddress: SRSB_INVOICE_SELLER.addressLine,
+          sellerEmail: SRSB_INVOICE_SELLER.email,
+          sellerPhone: SRSB_INVOICE_SELLER.phone,
+          buyerName: employer.companyName || employer.company?.name || 'Employer',
+          buyerGstin,
+          buyerStateCode: gst.buyerStateCode || indianStateToCode(stateHint),
+          buyerAddress: [employer.city, employer.state].filter(Boolean).join(', ') || null,
+          placeOfSupply: gst.placeOfSupply,
+          taxMode: gst.taxMode,
+          lineDescription: input.linePrefix.slice(0, 500),
+          taxablePaise: taxable,
+          cgstPaise: 0,
+          sgstPaise: 0,
+          igstPaise: 0,
+          gstRatePercent: 0,
+          totalPaise: payment.amountPaise,
+          amountInWords: amountInWordsInr(payment.amountPaise),
+          currency: payment.currency || 'INR',
+          status: input.status,
+          issuedAt: new Date(),
+        },
+      });
+    });
+  }
+
+  private async markInvoiceRefunded(paymentId: string, reason: string) {
+    const existing = await this.prisma.employerInvoice.findUnique({ where: { paymentId } });
+    const note = `REFUNDED — credit against this invoice. ${reason}`.slice(0, 500);
+    if (!existing) return;
+    if (existing.status === 'REFUNDED') return existing;
+    return this.prisma.employerInvoice.update({
+      where: { id: existing.id },
+      data: {
+        status: 'REFUNDED',
+        lineDescription: `${existing.lineDescription} · ${note}`.slice(0, 500),
+      },
+    });
+  }
+
   private decryptEmployerGstin(stored: string | null | undefined): string | null {
     if (!stored) return null;
     try {
@@ -622,18 +856,18 @@ export class BillingService {
     const existing = await this.prisma.employerInvoice.findUnique({
       where: { paymentId: input.paymentId },
     });
-    if (existing) return existing;
+    if (existing && existing.status !== 'FAILED') return existing;
 
     const payment = await this.prisma.employerPayment.findUnique({
       where: { id: input.paymentId },
     });
-    if (!payment || payment.status !== 'PAID') return null;
+    if (!payment || payment.status !== 'PAID') return existing;
 
     const employer = await this.prisma.employer.findUnique({
       where: { id: input.employerId },
       include: { company: true },
     });
-    if (!employer) return null;
+    if (!employer) return existing;
 
     const buyerGstin = this.decryptEmployerGstin(employer.gstNumber);
     const stateHint = [employer.state, employer.city].filter(Boolean).join(' ');
@@ -656,6 +890,26 @@ export class BillingService {
     }
     const plan = getEmployerSubscriptionPlan(input.planId);
     const lineDescription = `CareerBridge employer subscription — ${plan?.name || input.planId} plan`;
+
+    if (existing) {
+      return this.prisma.employerInvoice.update({
+        where: { id: existing.id },
+        data: {
+          lineDescription,
+          taxablePaise: taxable,
+          cgstPaise,
+          sgstPaise,
+          igstPaise,
+          gstRatePercent: gst.gstRatePercent,
+          totalPaise,
+          amountInWords: amountInWordsInr(totalPaise),
+          taxMode: gst.taxMode,
+          placeOfSupply: gst.placeOfSupply,
+          status: 'ISSUED',
+          issuedAt: input.issuedAt,
+        },
+      });
+    }
 
     return this.prisma.$transaction(async (tx) => {
       const invoiceNumber = await this.nextInvoiceNumber(tx);
@@ -918,10 +1172,7 @@ export class BillingService {
         },
       };
     } catch (err) {
-      await this.prisma.employerPayment.update({
-        where: { id: payment.id },
-        data: { status: 'FAILED' },
-      });
+      await this.noteFailedPayment(payment.id, 'Checkout could not be started. No money was captured.');
       this.log.error(`Razorpay enterprise order failed for payment ${payment.id}`, err as Error);
       throw new ServiceUnavailableException({
         code: SharedError.BUSINESS_RULE_VIOLATION,
@@ -988,6 +1239,57 @@ export class BillingService {
         },
       })
       .catch(() => undefined);
+  }
+
+  private async notifyPaymentOutcome(
+    employerId: string,
+    input: { planId: string | null; amountPaise: number; status: 'FAILED' | 'REFUNDED'; reason: string },
+  ) {
+    const employer = await this.prisma.employer.findUnique({
+      where: { id: employerId },
+      select: { userId: true, companyName: true },
+    });
+    if (!employer) return;
+    const planName = input.planId ? getEmployerSubscriptionPlan(input.planId)?.name || input.planId : 'Payment';
+    const amount = `₹${Math.round((input.amountPaise || 0) / 100).toLocaleString('en-IN')}`;
+    const title = input.status === 'REFUNDED' ? 'Payment refunded' : 'Payment failed';
+    const body = `${planName} (${amount}) ${input.status === 'REFUNDED' ? 'was refunded' : 'did not go through'}. ${input.reason}`;
+    await this.prisma.notification
+      .create({
+        data: {
+          userId: employer.userId,
+          title,
+          body: body.slice(0, 500),
+          type: 'BILLING',
+          link: '/employer/payments',
+        },
+      })
+      .catch(() => undefined);
+
+    const staff = await this.prisma.user.findMany({
+      where: { userType: { in: ['SUPER_ADMIN', 'PLATFORM_ADMIN'] }, status: 'ACTIVE' },
+      select: { id: true },
+      take: 50,
+    });
+    const staffBody = `${employer.companyName}: ${planName} ${amount} is ${input.status}. ${input.reason}`.slice(
+      0,
+      500,
+    );
+    await Promise.all(
+      staff.map((user) =>
+        this.prisma.notification
+          .create({
+            data: {
+              userId: user.id,
+              title: `${title} · ${employer.companyName}`.slice(0, 180),
+              body: staffBody,
+              type: 'BILLING',
+              link: '/adminsrsb/dashboard?tab=subscriptions',
+            },
+          })
+          .catch(() => undefined),
+      ),
+    );
   }
 
   private async subscriptionPayload(employerId: string, paymentId: string) {

@@ -55,6 +55,8 @@ export async function openRazorpayCheckout(input: {
   prefillContact?: string;
   /** Called while Checkout is open (e.g. poll server for UPI QR capture). Return true to finish. */
   pollPaid?: () => Promise<boolean>;
+  /** Server confirms a Razorpay decline. Must not reject the checkout promise. */
+  onPaymentFailed?: () => void;
 }): Promise<RazorpayCheckoutSuccess | { synced: true }> {
   await loadRazorpayScript();
   if (!window.Razorpay) throw new Error('Razorpay is unavailable');
@@ -147,6 +149,7 @@ export async function openRazorpayCheckout(input: {
     });
     rzp.on('payment.failed', () => {
       // UPI QR can still succeed after a failed attempt — keep polling, do not close.
+      input.onPaymentFailed?.();
     });
     rzp.open();
 

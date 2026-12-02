@@ -1619,6 +1619,13 @@ export async function syncEmployerPlanPayment(paymentId: string) {
   });
 }
 
+export async function reportEmployerPaymentFailure(paymentId: string) {
+  return request<{ ok: boolean; status: string; changed: boolean }>(
+    `/billing/employer/payments/${encodeURIComponent(paymentId)}/failure`,
+    { method: 'POST' },
+  );
+}
+
 export async function listAllEmployerApplications() {
   return request<EmployerApplication[]>('/employers/applications');
 }

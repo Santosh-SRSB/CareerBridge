@@ -3,6 +3,7 @@ import {
   createEmployerPlanOrder,
   createEnterpriseOfferOrder,
   getEmployerMe,
+  reportEmployerPaymentFailure,
   syncEmployerPlanPayment,
   verifyEmployerPlanPayment,
 } from '@/lib/api';
@@ -74,6 +75,9 @@ async function finishRazorpayOrder(order: {
     description: `${order.plan.name} plan ${order.plan.priceLabel}`,
     ...prefill,
     pollPaid,
+    onPaymentFailed: () => {
+      void reportEmployerPaymentFailure(order.paymentId).catch(() => undefined);
+    },
   });
 
   if ('synced' in paid && paid.synced) {

@@ -18,7 +18,7 @@ import {
   type EmployerSubscriptionPlanId,
 } from '@careerbridge/shared';
 import { randomInt, randomUUID } from 'crypto';
-import { UserStatus, UserType } from '../prisma/client';
+import { PaymentStatus, UserStatus, UserType } from '../prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import { hashPlatformPassword, verifyPassword } from '../auth/password.util';
@@ -1186,6 +1186,54 @@ export class AdminService {
       },
       sellerBank: SRSB_INVOICE_SELLER.bank,
     };
+  }
+
+  /** Paid, failed, and refunded subscription checkouts. No gateway secrets. */
+  async listEmployerPaymentReports(query?: string, status?: string) {
+    const q = String(query || '').trim();
+    const statusFilter = String(status || '').trim().toUpperCase();
+    const allowed = new Set<string>(['PENDING', 'PAID', 'FAILED', 'REFUNDED']);
+    const rows = await this.prisma.employerPayment.findMany({
+      where: {
+        ...(allowed.has(statusFilter) ? { status: statusFilter as PaymentStatus } : {}),
+        ...(q
+          ? {
+              OR: [
+                { description: { contains: q, mode: 'insensitive' } },
+                { planId: { contains: q, mode: 'insensitive' } },
+                { employer: { companyName: { contains: q, mode: 'insensitive' } } },
+                { invoice: { invoiceNumber: { contains: q, mode: 'insensitive' } } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+      include: {
+        employer: { select: { id: true, companyName: true } },
+        invoice: { select: { id: true, invoiceNumber: true, status: true } },
+      },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      kind: 'payment' as const,
+      employerId: row.employerId,
+      companyName: row.employer.companyName,
+      planId: row.planId,
+      planName: row.planId ? getEmployerSubscriptionPlan(row.planId)?.name || row.planId : null,
+      amountPaise: row.amountPaise,
+      taxablePaise: row.taxablePaise,
+      gstPaise: row.gstPaise,
+      currency: row.currency,
+      status: row.status,
+      description: row.description,
+      invoiceId: row.invoice?.id ?? null,
+      invoiceNumber: row.invoice?.invoiceNumber ?? null,
+      invoiceStatus: row.invoice?.status ?? null,
+      razorpayPaymentId: row.razorpayPaymentId,
+      createdAt: row.createdAt.toISOString(),
+      paidAt: row.paidAt?.toISOString() ?? null,
+    }));
   }
 
   /** Super Admin — all employer subscriptions with payment / invoice / seat snapshot. */

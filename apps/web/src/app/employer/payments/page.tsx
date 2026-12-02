@@ -23,7 +23,7 @@ import { checkoutEnterpriseOffer } from '@/lib/employer-plan-checkout';
 import { toast } from '@/components/ui/Toast';
 import './billing-redesign.css';
 
-type HistoryFilter = 'all' | 'paid' | 'pending';
+type HistoryFilter = 'all' | 'paid' | 'pending' | 'failed' | 'refunded';
 
 function periodLabel(period: string, endsAt?: string | null) {
   if (period.startsWith('sub:')) {
@@ -48,6 +48,13 @@ function periodLabel(period: string, endsAt?: string | null) {
 
 function isPaidStatus(status: string) {
   return String(status || '').toUpperCase() === 'PAID';
+}
+
+function paymentTone(status: string) {
+  const value = String(status || '').toUpperCase();
+  if (value === 'PAID') return 'act';
+  if (value === 'FAILED' || value === 'REFUNDED') return 'bad';
+  return 'warn';
 }
 
 function Icon({ path }: { path: string }) {
@@ -155,10 +162,21 @@ export default function EmployerBillingPage() {
   const ringOffset = 314 * (1 - viewsPct / 100);
 
   const paidCount = useMemo(() => payments.filter((p) => isPaidStatus(p.status)).length, [payments]);
-  const pendingCount = payments.length - paidCount;
+  const failedCount = useMemo(
+    () => payments.filter((p) => String(p.status).toUpperCase() === 'FAILED').length,
+    [payments],
+  );
+  const refundedCount = useMemo(
+    () => payments.filter((p) => String(p.status).toUpperCase() === 'REFUNDED').length,
+    [payments],
+  );
+  const pendingCount = payments.length - paidCount - failedCount - refundedCount;
   const filteredPayments = useMemo(() => {
-    if (historyFilter === 'paid') return payments.filter((p) => isPaidStatus(p.status));
-    if (historyFilter === 'pending') return payments.filter((p) => !isPaidStatus(p.status));
+    const status = (row: EmployerPaymentRow) => String(row.status || '').toUpperCase();
+    if (historyFilter === 'paid') return payments.filter((p) => status(p) === 'PAID');
+    if (historyFilter === 'failed') return payments.filter((p) => status(p) === 'FAILED');
+    if (historyFilter === 'refunded') return payments.filter((p) => status(p) === 'REFUNDED');
+    if (historyFilter === 'pending') return payments.filter((p) => status(p) === 'PENDING' || !status(p));
     return payments;
   }, [payments, historyFilter]);
 
@@ -408,6 +426,8 @@ export default function EmployerBillingPage() {
                     [
                       ['all', 'All', payments.length],
                       ['paid', 'Paid', paidCount],
+                      ['failed', 'Failed', failedCount],
+                      ['refunded', 'Refunded', refundedCount],
                       ['pending', 'Pending', pendingCount],
                     ] as const
                   ).map(([id, label, count]) => (
@@ -462,7 +482,6 @@ export default function EmployerBillingPage() {
                             style: 'currency',
                             currency: row.currency || 'INR',
                           });
-                        const paid = isPaidStatus(row.status);
                         const gstNote =
                           row.taxablePaise != null && row.gstPaise != null
                             ? `excl. GST ${inr(row.taxablePaise)} + GST ${inr(row.gstPaise)}`
@@ -503,17 +522,10 @@ export default function EmployerBillingPage() {
                               )}
                             </td>
                             <td>
-                              {paid ? (
-                                <span className="cb-bill__pill cb-bill__pill--act">
-                                  <i />
-                                  Paid
-                                </span>
-                              ) : (
-                                <span className="cb-bill__pill cb-bill__pill--warn">
-                                  <i />
-                                  {row.status || 'Pending'}
-                                </span>
-                              )}
+                              <span className={`cb-bill__pill cb-bill__pill--${paymentTone(row.status)}`}>
+                                <i />
+                                {isPaidStatus(row.status) ? 'Paid' : row.status || 'Pending'}
+                              </span>
                             </td>
                           </tr>
                         );

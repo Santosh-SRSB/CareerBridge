@@ -247,6 +247,7 @@ export default function SuperAdminDashboardInner() {
   const [pipelineRefresh, setPipelineRefresh] = useState(0);
   const [metrics, setMetrics] = useState<AdminDashboard | null>(null);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [paymentReports, setPaymentReports] = useState<Array<Record<string, unknown>>>([]);
   const [listSort, setListSort] = useState<ListSort>('default');
   const sortedRows = useMemo(() => sortAdminRows(rows, listSort), [rows, listSort]);
   const [listLoading, setListLoading] = useState(false);
@@ -398,6 +399,21 @@ export default function SuperAdminDashboardInner() {
   useEffect(() => {
     reloadListRef.current = reloadList;
   });
+
+  useEffect(() => {
+    if (!ready || tab !== 'subscriptions') return;
+    let cancelled = false;
+    void getAdminList('payments')
+      .then((data) => {
+        if (!cancelled) setPaymentReports(asRows(data));
+      })
+      .catch(() => {
+        if (!cancelled) setPaymentReports([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, tab, rows]);
 
   useEffect(() => {
     if (!ready) return;
@@ -1520,6 +1536,54 @@ export default function SuperAdminDashboardInner() {
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {tab === 'subscriptions' && !listLoading && (
+              <div className="space-y-3">
+                <h3 className="text-sm font-bold">Payment report</h3>
+                <p className="sa-muted text-xs">
+                  Every checkout: paid, failed, rejected, and refunded. A failed note is not a tax invoice.
+                </p>
+                {paymentReports.length === 0 ? (
+                  <p className="sa-muted text-sm">No subscription payments yet.</p>
+                ) : (
+                  paymentReports.map((row) => {
+                    const id = String(row.id ?? '');
+                    const status = String(row.status ?? '');
+                    const created = row.createdAt ? new Date(String(row.createdAt)).toLocaleString('en-IN') : '';
+                    return (
+                      <article key={id} className="sa-card p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <p className="font-bold">{cell(row.companyName)}</p>
+                            <p className="text-sm">
+                              {cell(row.planName || row.planId)} ·{' '}
+                              {typeof row.amountPaise === 'number'
+                                ? `₹${Math.round(row.amountPaise / 100).toLocaleString('en-IN')}`
+                                : '—'}
+                            </p>
+                            <p className="sa-muted text-xs">{created}</p>
+                            {row.description ? <p className="mt-1 text-xs">{cell(row.description)}</p> : null}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusPill status={status} />
+                            {row.invoiceId ? (
+                              <a
+                                className="sa-btn sa-btn--line min-h-9 px-3 text-xs inline-flex items-center"
+                                href={`/adminsrsb/invoices/${encodeURIComponent(String(row.invoiceId))}`}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {cell(row.invoiceNumber) || 'Document'}
+                              </a>
+                            ) : null}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
               </div>
             )}
 

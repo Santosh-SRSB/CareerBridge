@@ -66,6 +66,13 @@ export class BillingController {
     return this.billing.syncCheckoutStatus(user.id, paymentId);
   }
 
+  /** Checkout failure is recorded only after Razorpay confirms no capture. */
+  @HttpCode(200)
+  @Post('employer/payments/:paymentId/failure')
+  reportFailure(@CurrentUser() user: { id: string }, @Param('paymentId') paymentId: string) {
+    return this.billing.reportCheckoutFailure(user.id, paymentId);
+  }
+
   @Public()
   @Post('webhooks/razorpay')
   webhook(

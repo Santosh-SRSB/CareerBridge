@@ -125,6 +125,16 @@ export function InvoiceDocument({
                 </>
               ) : null}
             </p>
+            {String(invoice.status).toUpperCase() === 'FAILED' ? (
+              <p style={{ margin: '10px 0 0', color: '#b91c1c', fontWeight: 700 }}>
+                Not a tax invoice. Payment was not received.
+              </p>
+            ) : null}
+            {String(invoice.status).toUpperCase() === 'REFUNDED' ? (
+              <p style={{ margin: '10px 0 0', color: '#b45309', fontWeight: 700 }}>
+                Refunded. This is a credit note against the original invoice.
+              </p>
+            ) : null}
             {invoice.paidAt ? (
               <p style={{ margin: '10px 0 0' }}>
                 <b>Paid at</b>

@@ -362,6 +362,12 @@ export class AdminController {
     return this.admin.suspendEmployerSubscription(user.id, id);
   }
 
+  @Get('payments')
+  @Roles(UserType.SUPER_ADMIN, UserType.PLATFORM_ADMIN, UserType.PLATFORM_OPERATOR)
+  listPayments(@Query('query') query?: string, @Query('status') status?: string) {
+    return this.admin.listEmployerPaymentReports(query, status);
+  }
+
   @Get('subscriptions')
   @Roles(UserType.SUPER_ADMIN, UserType.PLATFORM_ADMIN, UserType.PLATFORM_OPERATOR)
   listSubscriptions(@Query('query') query?: string, @Query('status') status?: string) {
