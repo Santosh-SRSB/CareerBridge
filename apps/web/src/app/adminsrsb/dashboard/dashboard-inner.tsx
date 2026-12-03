@@ -247,6 +247,10 @@ export default function SuperAdminDashboardInner() {
   const [pipelineRefresh, setPipelineRefresh] = useState(0);
   const [metrics, setMetrics] = useState<AdminDashboard | null>(null);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [candidateTotal, setCandidateTotal] = useState<number | null>(null);
+  const [candidateHasMore, setCandidateHasMore] = useState(false);
+  const [candidateLoadingMore, setCandidateLoadingMore] = useState(false);
+  const candidateLoadMoreRef = useRef<HTMLDivElement | null>(null);
   const [paymentReports, setPaymentReports] = useState<Array<Record<string, unknown>>>([]);
   const [listSort, setListSort] = useState<ListSort>('default');
   const sortedRows = useMemo(() => sortAdminRows(rows, listSort), [rows, listSort]);
@@ -347,9 +351,12 @@ export default function SuperAdminDashboardInner() {
     }
   }, [ready, tab, staffRole, router]);
 
+  const CANDIDATE_PAGE_SIZE = 100;
+
   async function reloadList(nextQuery = appliedSearch, opts?: { silent?: boolean }) {
     if (!LIST_TABS.includes(tab)) return;
     if (opts?.silent && listInFlightCountRef.current > 0) return;
+    if (opts?.silent && tab === 'candidates' && rows.length > CANDIDATE_PAGE_SIZE) return;
     const seq = ++listRequestSeqRef.current;
     listInFlightCountRef.current += 1;
     if (!opts?.silent) {
@@ -375,26 +382,102 @@ export default function SuperAdminDashboardInner() {
         if (candidateFilters.skill) params.set('skill', candidateFilters.skill);
         if (candidateFilters.from) params.set('from', candidateFilters.from);
         if (candidateFilters.to) params.set('to', candidateFilters.to);
+        params.set('offset', '0');
+        params.set('limit', String(CANDIDATE_PAGE_SIZE));
+        params.set('withMeta', '1');
       }
       const suffix = params.toString() ? `?${params.toString()}` : '';
       const data = await getAdminList(`${tab}${suffix}`);
       if (seq !== listRequestSeqRef.current) return;
-      let next = asRows(data);
-      if (statusFilter && (tab === 'employers' || tab === 'admins')) {
-        next = next.filter((row) => String(row.accountStatus ?? row.status ?? '') === statusFilter);
+      if (tab === 'candidates' && data && typeof data === 'object' && !Array.isArray(data) && 'items' in data) {
+        const page = data as { items?: unknown; total?: unknown; hasMore?: unknown };
+        const items = asRows(page.items);
+        setRows(items);
+        setCandidateTotal(typeof page.total === 'number' ? page.total : items.length);
+        setCandidateHasMore(Boolean(page.hasMore));
+      } else {
+        let next = asRows(data);
+        if (statusFilter && (tab === 'employers' || tab === 'admins')) {
+          next = next.filter((row) => String(row.accountStatus ?? row.status ?? '') === statusFilter);
+        }
+        setRows(next);
+        setCandidateTotal(null);
+        setCandidateHasMore(false);
       }
-      setRows(next);
       if (opts?.silent) setError('');
     } catch (err) {
       if (seq !== listRequestSeqRef.current) return;
       if (opts?.silent) return;
       setRows([]);
+      setCandidateTotal(null);
+      setCandidateHasMore(false);
       setError(userFacingError(err, `load ${tab}`));
     } finally {
       listInFlightCountRef.current = Math.max(0, listInFlightCountRef.current - 1);
       if (!opts?.silent && seq === listRequestSeqRef.current) setListLoading(false);
     }
   }
+
+  async function loadMoreCandidates() {
+    if (tab !== 'candidates' || listLoading || candidateLoadingMore || !candidateHasMore) return;
+    const seq = listRequestSeqRef.current;
+    setCandidateLoadingMore(true);
+    try {
+      const q = appliedSearch.trim();
+      const params = new URLSearchParams();
+      if (q) params.set('query', q);
+      if (statusFilter) params.set('status', statusFilter);
+      if (candidateFilters.location) params.set('location', candidateFilters.location);
+      if (candidateFilters.skill) params.set('skill', candidateFilters.skill);
+      if (candidateFilters.from) params.set('from', candidateFilters.from);
+      if (candidateFilters.to) params.set('to', candidateFilters.to);
+      params.set('offset', String(rows.length));
+      params.set('limit', String(CANDIDATE_PAGE_SIZE));
+      params.set('withMeta', '1');
+      const data = await getAdminList(`candidates?${params.toString()}`);
+      if (seq !== listRequestSeqRef.current) return;
+      const page =
+        data && typeof data === 'object' && !Array.isArray(data) && 'items' in data
+          ? (data as { items?: unknown; total?: unknown; hasMore?: unknown })
+          : { items: data, total: undefined, hasMore: false };
+      const nextItems = asRows(page.items);
+      setRows((prev) => {
+        const seen = new Set(prev.map((r) => String(r.id ?? '')));
+        const merged = [...prev];
+        for (const item of nextItems) {
+          const key = String(item.id ?? '');
+          if (!key || !seen.has(key)) {
+            if (key) seen.add(key);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      if (typeof page.total === 'number') setCandidateTotal(page.total);
+      setCandidateHasMore(Boolean(page.hasMore) && nextItems.length > 0);
+    } catch (err) {
+      if (seq !== listRequestSeqRef.current) return;
+      setError(userFacingError(err, 'load more candidates'));
+    } finally {
+      if (seq === listRequestSeqRef.current) setCandidateLoadingMore(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab !== 'candidates' || !candidateHasMore || candidateLoadingMore || listLoading) return;
+    const el = candidateLoadMoreRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreCandidates();
+        }
+      },
+      { rootMargin: '400px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   useEffect(() => {
     reloadListRef.current = reloadList;
@@ -1383,6 +1466,11 @@ export default function SuperAdminDashboardInner() {
 
             {tab === 'candidates' && !listLoading && rows.length > 0 && (
               <div className="sa-clist">
+                {candidateTotal !== null && (
+                  <p className="sa-muted mb-2 text-xs">
+                    Showing {rows.length.toLocaleString('en-IN')} of {candidateTotal.toLocaleString('en-IN')} candidates
+                  </p>
+                )}
                 <div className="sa-clist-grid">
                   {sortedRows.map((row) => {
                     const id = String(row.id ?? '');
@@ -1456,6 +1544,24 @@ export default function SuperAdminDashboardInner() {
                       </article>
                     );
                   })}
+                </div>
+                <div ref={candidateLoadMoreRef} className="mt-4 flex flex-col items-center gap-2 py-2">
+                  {candidateHasMore ? (
+                    <button
+                      type="button"
+                      className="sa-btn sa-btn--line px-4 py-2 text-xs"
+                      disabled={candidateLoadingMore}
+                      onClick={() => void loadMoreCandidates()}
+                    >
+                      {candidateLoadingMore
+                        ? 'Loading more candidates…'
+                        : `Load more candidates (${rows.length.toLocaleString('en-IN')} / ${(candidateTotal ?? rows.length).toLocaleString('en-IN')})`}
+                    </button>
+                  ) : candidateTotal !== null ? (
+                    <p className="sa-muted text-xs">
+                      All {candidateTotal.toLocaleString('en-IN')} matching candidates loaded.
+                    </p>
+                  ) : null}
                 </div>
               </div>
             )}

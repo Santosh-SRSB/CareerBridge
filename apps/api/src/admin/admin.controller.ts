@@ -234,8 +234,20 @@ export class AdminController {
     @Query('status') status?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('offset') offset?: string,
+    @Query('limit') limit?: string,
+    @Query('withMeta') withMeta?: string,
   ) {
-    return this.admin.candidates(query, { location, skill, status, from, to });
+    return this.admin.candidates(query, {
+      location,
+      skill,
+      status,
+      from,
+      to,
+      offset: offset !== undefined && offset !== '' ? Number(offset) : undefined,
+      limit: limit !== undefined && limit !== '' ? Number(limit) : undefined,
+      withMeta: withMeta === '1' || withMeta === 'true',
+    });
   }
 
   @Get('candidates/:id')

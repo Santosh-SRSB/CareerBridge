@@ -28,8 +28,6 @@ import {
   type CandidateSearchSort,
   ErrorCode,
   JOB_DESCRIPTION_MAX,
-  JOB_EXPERIENCE_RANGES,
-  LEGACY_JOB_EXPERIENCE_RANGES,
   JOB_TYPES,
   SCREENING_QUESTION_TYPES,
   WORK_MODES,
@@ -221,7 +219,7 @@ class CreateJobDto {
 
   @IsOptional()
   @IsString()
-  @IsIn([...JOB_EXPERIENCE_RANGES, ...LEGACY_JOB_EXPERIENCE_RANGES, 'NONE'])
+  @MaxLength(100)
   experience?: string;
 
   @IsOptional()

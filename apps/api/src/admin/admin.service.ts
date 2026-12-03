@@ -84,7 +84,16 @@ import {
 /** Rows the Reports page table shows; the Excel export includes every row. */
 const EMPLOYER_REPORT_VIEW_LIMIT = 500;
 
-type CandidateListFilters = { location?: string; skill?: string; status?: string; from?: string; to?: string };
+type CandidateListFilters = {
+  location?: string;
+  skill?: string;
+  status?: string;
+  from?: string;
+  to?: string;
+  offset?: number;
+  limit?: number;
+  withMeta?: boolean;
+};
 
 const ACCOUNT_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
 
@@ -533,18 +542,33 @@ export class AdminService {
   }
 
   async candidates(query?: string, filters: CandidateListFilters = {}) {
-    const rows = await this.prisma.candidate.findMany({
-      where: this.candidateListWhere(query, filters),
+    const where = this.candidateListWhere(query, filters);
+    const take =
+      typeof filters.limit === 'number' && Number.isFinite(filters.limit)
+        ? Math.min(Math.max(1, Math.trunc(filters.limit)), 200)
+        : 100;
+    const skip =
+      typeof filters.offset === 'number' && Number.isFinite(filters.offset)
+        ? Math.max(0, Math.trunc(filters.offset))
+        : 0;
+
+    const findQuery = this.prisma.candidate.findMany({
+      where,
       include: {
         user: { select: { phone: true, email: true, status: true, createdAt: true } },
         skills: { take: 5 },
         _count: { select: { applications: true, resumes: true } },
       },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(skip > 0 ? { skip } : {}),
+      take,
     });
 
-    return rows.map((row) => ({
+    const [rows, total] = filters.withMeta
+      ? await Promise.all([findQuery, this.prisma.candidate.count({ where })])
+      : [await findQuery, null];
+
+    const items = rows.map((row) => ({
       id: row.id,
       userId: row.userId,
       name: [row.firstName, row.lastName].filter(Boolean).join(' ') || '—',
@@ -558,6 +582,19 @@ export class AdminService {
       phone: row.user.phone,
       createdAt: row.createdAt.toISOString(),
     }));
+
+    if (filters.withMeta) {
+      const totalCount = total ?? items.length;
+      return {
+        items,
+        total: totalCount,
+        offset: skip,
+        limit: take,
+        hasMore: skip + items.length < totalCount,
+      };
+    }
+
+    return items;
   }
 
   private candidateListWhere(query?: string, filters: CandidateListFilters = {}) {
@@ -578,15 +615,19 @@ export class AdminService {
     }
     const and: Record<string, unknown>[] = [];
     if (q) {
-      and.push({
-        OR: [
-          { firstName: { contains: q, mode: 'insensitive' } },
-          { lastName: { contains: q, mode: 'insensitive' } },
-          { city: { contains: q, mode: 'insensitive' } },
-          { user: { email: { contains: q, mode: 'insensitive' } } },
-          { user: { phone: { contains: q } } },
-        ],
-      });
+      const tokens = q.split(/\s+/).filter(Boolean).slice(0, 6);
+      for (const token of tokens) {
+        and.push({
+          OR: [
+            { firstName: { contains: token, mode: 'insensitive' } },
+            { lastName: { contains: token, mode: 'insensitive' } },
+            { city: { contains: token, mode: 'insensitive' } },
+            { state: { contains: token, mode: 'insensitive' } },
+            { user: { email: { contains: token, mode: 'insensitive' } } },
+            { user: { phone: { contains: token, mode: 'insensitive' } } },
+          ],
+        });
+      }
     }
     if (location) {
       and.push({
