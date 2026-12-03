@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { EMPLOYER_SUPPORT_EMAIL } from '@careerbridge/shared';
 import { submitPlanEnquiry } from '@/lib/api';
 import { userFacingError } from '@/lib/client-errors';
+import { trackGa4Event } from '@/lib/gtag';
 import { CloseIcon } from '@/components/landing/home/icons';
 
 type Props = {
@@ -68,6 +69,7 @@ export function EmployerPlanEnquiryForm({ open, planName, onClose }: Props) {
         query: query.trim(),
         planName: planName?.trim() || undefined,
       });
+      trackGa4Event('contact_enquiry', { source: 'plan_enquiry' });
       setDone(true);
     } catch (err) {
       setError(userFacingError(err, 'send your enquiry'));

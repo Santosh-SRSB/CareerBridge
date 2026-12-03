@@ -17,22 +17,28 @@ const COLUMNS: { title: string; links: FooterLink[] }[] = [
   {
     title: "Candidate",
     links: [
-      { href: "/login?role=candidate", label: "Candidate Login" },
+      { href: "/jobs", label: "Find Jobs" },
+      { href: "/jobs-in-bangalore", label: "Jobs in Bangalore" },
       { href: "/welcome#features", label: "Candidate Features", featuresOf: "candidate" },
+      { href: "/courses", label: "Skill Courses" },
+      { href: "/login?role=candidate", label: "Candidate Login" },
     ],
   },
   {
     title: "Employer",
     links: [
-      { href: "/login?role=employer", label: "Employer Login" },
       { href: "/employer/welcome", label: "Employer Features", featuresOf: "employer" },
+      { href: "/recruitment-solutions-bangalore", label: "Hiring in Bangalore" },
+      { href: "/pricing", label: "Hiring Plans & Pricing" },
+      { href: "/login?role=employer", label: "Employer Login" },
     ],
   },
   {
     title: "Links",
     links: [
-      { href: "/support", label: "Support" },
-      { href: "/privacy", label: "Privacy and Policy" },
+      { href: "/testimonials", label: "Testimonials" },
+      { href: "/support", label: "Support & FAQ" },
+      { href: "/privacy", label: "Privacy Policy" },
       { href: "/terms", label: "Terms and Conditions" },
     ],
   },

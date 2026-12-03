@@ -22,8 +22,8 @@ export function HomeHero() {
             opportunity.
           </h1>
           <p className="hl-hero__lede">
-            We help candidates discover the right opportunities and employers find the right
-            talent.
+            Find jobs in Bangalore and across India with your Career Passport and AI tools, or hire
+            verified candidates faster with smart recruitment workflows.
           </p>
         </div>
 
@@ -39,8 +39,8 @@ export function HomeHero() {
 
         <div className="hl-hero__visual">
           <Image
-            src="/landing/hero-professional.png"
-            alt="Smiling professional pointing at a laptop"
+            src="/landing/hero-professional.webp"
+            alt="Job seeker using CareerBridge on a laptop to explore jobs and career tools"
             width={673}
             height={981}
             className="hl-hero__cutout"

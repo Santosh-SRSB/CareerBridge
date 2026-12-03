@@ -2,6 +2,7 @@
 
 import { toast } from '@/components/ui/Toast';
 import { userFacingError } from '@/lib/client-errors';
+import { trackGa4Event } from '@/lib/gtag';
 import { jobPublishToast } from '@/lib/job-status';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -567,6 +568,7 @@ export default function NewJobPage() {
           return;
         }
         toast.success(jobPublishToast(await publishEmployerJob(draftJobIdRef.current)));
+        trackGa4Event('post_job', { job_type: payload.jobType || 'unspecified' });
         router.replace(
           `/employer/jobs/${draftJobIdRef.current}/posted?title=${encodeURIComponent(payload.title)}`,
         );
@@ -574,6 +576,7 @@ export default function NewJobPage() {
       }
 
       const job = await createEmployerJob({ ...payload, publish: true });
+      trackGa4Event('post_job', { job_type: payload.jobType || 'unspecified' });
       toast.success(jobPublishToast(job));
       router.replace(`/employer/jobs/${job.id}/posted?title=${encodeURIComponent(job.title)}`);
     } catch (err) {

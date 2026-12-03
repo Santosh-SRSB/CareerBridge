@@ -1,69 +1,50 @@
 import type { MetadataRoute } from 'next';
+import { getPublishedBlogPosts } from '@/data/blog-posts';
+import { SITE_URL } from '@/lib/seo';
+import { fetchPublishedJobsForSitemap } from '@/lib/server-jobs';
 
-const SITE = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.srsbcareerbridge.com').replace(
-  /\/$/,
-  '',
-);
+export const dynamic = 'force-dynamic';
 
-const STATIC: MetadataRoute.Sitemap = [
-  { url: `${SITE}/`, changeFrequency: 'daily', priority: 1 },
-  { url: `${SITE}/welcome`, changeFrequency: 'weekly', priority: 0.9 },
-  { url: `${SITE}/jobs`, changeFrequency: 'hourly', priority: 0.9 },
-  { url: `${SITE}/employer/welcome`, changeFrequency: 'weekly', priority: 0.9 },
-  { url: `${SITE}/register`, changeFrequency: 'monthly', priority: 0.8 },
-  { url: `${SITE}/employer/register`, changeFrequency: 'monthly', priority: 0.8 },
-  { url: `${SITE}/login`, changeFrequency: 'monthly', priority: 0.6 },
-  { url: `${SITE}/testimonials`, changeFrequency: 'weekly', priority: 0.7 },
-  { url: `${SITE}/courses`, changeFrequency: 'weekly', priority: 0.7 },
-  { url: `${SITE}/support`, changeFrequency: 'monthly', priority: 0.6 },
-  { url: `${SITE}/privacy`, changeFrequency: 'yearly', priority: 0.4 },
-  { url: `${SITE}/delete-account`, changeFrequency: 'yearly', priority: 0.4 },
-  { url: `${SITE}/terms`, changeFrequency: 'yearly', priority: 0.4 },
-  { url: `${SITE}/employer/terms`, changeFrequency: 'yearly', priority: 0.4 },
+/** Public, indexable routes only (no login, signup, dashboards, drafts, or delete-account). */
+const STATIC_ROUTES: MetadataRoute.Sitemap = [
+  { url: `${SITE_URL}/`, changeFrequency: 'daily', priority: 1 },
+  { url: `${SITE_URL}/jobs`, changeFrequency: 'hourly', priority: 0.9 },
+  { url: `${SITE_URL}/jobs-in-bangalore`, changeFrequency: 'daily', priority: 0.9 },
+  { url: `${SITE_URL}/fresher-jobs-in-bangalore`, changeFrequency: 'daily', priority: 0.85 },
+  { url: `${SITE_URL}/it-jobs-in-bangalore`, changeFrequency: 'daily', priority: 0.85 },
+  { url: `${SITE_URL}/recruitment-solutions-bangalore`, changeFrequency: 'weekly', priority: 0.85 },
+  { url: `${SITE_URL}/welcome`, changeFrequency: 'weekly', priority: 0.9 },
+  { url: `${SITE_URL}/employer/welcome`, changeFrequency: 'weekly', priority: 0.9 },
+  { url: `${SITE_URL}/pricing`, changeFrequency: 'weekly', priority: 0.8 },
+  { url: `${SITE_URL}/testimonials`, changeFrequency: 'weekly', priority: 0.7 },
+  { url: `${SITE_URL}/courses`, changeFrequency: 'weekly', priority: 0.7 },
+  { url: `${SITE_URL}/support`, changeFrequency: 'monthly', priority: 0.6 },
+  { url: `${SITE_URL}/privacy`, changeFrequency: 'yearly', priority: 0.4 },
+  { url: `${SITE_URL}/terms`, changeFrequency: 'yearly', priority: 0.4 },
+  { url: `${SITE_URL}/employer/terms`, changeFrequency: 'yearly', priority: 0.4 },
 ];
 
-type JobsListResponse = {
-  items?: Array<{ id: string; updatedAt?: string; createdAt?: string }>;
-};
-
-async function publishedJobUrls(): Promise<MetadataRoute.Sitemap> {
-  const api = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '');
-  if (!api) return [];
-
-  const out: MetadataRoute.Sitemap = [];
-  const pageSize = 100;
-  let page = 1;
-  let total = Infinity;
-
-  try {
-    while (out.length < total && page <= 20) {
-      const res = await fetch(`${api}/jobs?page=${page}&pageSize=${pageSize}&sort=newest`, {
-        next: { revalidate: 3600 },
-      });
-      if (!res.ok) break;
-      const data = (await res.json()) as JobsListResponse & { total?: number };
-      const items = data.items ?? [];
-      if (typeof data.total === 'number') total = data.total;
-      for (const job of items) {
-        if (!job?.id) continue;
-        out.push({
-          url: `${SITE}/jobs/${job.id}`,
-          lastModified: job.updatedAt || job.createdAt || new Date(),
-          changeFrequency: 'daily',
-          priority: 0.7,
-        });
-      }
-      if (items.length < pageSize) break;
-      page += 1;
-    }
-  } catch {
-    return out;
-  }
-
-  return out;
-}
-
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const jobs = await publishedJobUrls();
-  return [...STATIC, ...jobs];
+  const publishedPosts = getPublishedBlogPosts();
+  const blogEntries: MetadataRoute.Sitemap = publishedPosts.length
+    ? [
+        { url: `${SITE_URL}/blog`, changeFrequency: 'weekly', priority: 0.7 },
+        ...publishedPosts.map((post) => ({
+          url: `${SITE_URL}/blog/${post.slug}`,
+          lastModified: post.updatedAt || post.publishedAt,
+          changeFrequency: 'monthly' as const,
+          priority: 0.65,
+        })),
+      ]
+    : [];
+
+  const jobs = await fetchPublishedJobsForSitemap();
+  const jobEntries: MetadataRoute.Sitemap = jobs.map((job) => ({
+    url: `${SITE_URL}/jobs/${job.id}`,
+    lastModified: job.updatedAt || job.publishedAt || job.createdAt || new Date(),
+    changeFrequency: 'daily',
+    priority: 0.7,
+  }));
+
+  return [...STATIC_ROUTES, ...blogEntries, ...jobEntries];
 }

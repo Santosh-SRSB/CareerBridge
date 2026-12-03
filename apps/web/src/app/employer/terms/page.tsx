@@ -6,9 +6,12 @@ import {
   EMPLOYER_TERMS_SECTIONS,
 } from '@/lib/legal/employer-terms-content';
 
+import { canonicalUrl } from '@/lib/seo';
+
 export const metadata: Metadata = {
-  title: 'Employer Terms & Conditions | CareerBridge',
+  title: 'Employer Terms & Conditions',
   description: EMPLOYER_TERMS_META.subtitle,
+  alternates: { canonical: canonicalUrl('/employer/terms') },
 };
 
 export default function EmployerTermsPage() {

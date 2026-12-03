@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Baloo_2, Fraunces, Inter, Manrope, Outfit, Poppins, Space_Grotesk, Space_Mono } from "next/font/google";
 import { AuthCookieSync } from "@/components/AuthCookieSync";
 import { CookieConsentBanner } from "@/components/CookieConsentBanner";
@@ -6,7 +6,15 @@ import { GoogleTag } from "@/components/GoogleTag";
 import { MetaPixel } from "@/components/MetaPixel";
 import { PushNotificationBootstrap } from "@/components/PushNotificationBootstrap";
 import { PwaRegister } from "@/components/PwaRegister";
+import { JsonLd } from "@/components/seo/JsonLd";
 import { Toaster } from "@/components/ui/Toast";
+import {
+  DEFAULT_OG_IMAGE,
+  SITE_NAME,
+  SITE_URL,
+  organizationJsonLd,
+  websiteJsonLd,
+} from "@/lib/seo";
 import "./globals.css";
 
 const inter = Inter({
@@ -64,16 +72,43 @@ const baloo2 = Baloo_2({
   display: "swap",
 });
 
-export const metadata: Metadata = {
-  title: "SRSB CareerBridge | Build your career. Build your future.",
-  description:
-    "Create your free Career Passport, improve your skills with AI, practice interviews, and find jobs. Free for candidates.",
-  applicationName: "SRSB Career Bridge",
-  manifest: "/manifest.json",
+export const viewport: Viewport = {
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#1522eb" },
     { media: "(prefers-color-scheme: dark)", color: "#1522eb" },
   ],
+};
+
+/** Fallback metadata — public routes define their own page-specific titles and descriptions.
+ *  Brand tagline: "Build your career. Build your future."
+ */
+export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: "CareerBridge – Find Jobs & Hire Talent in Bangalore, India",
+    template: "%s | SRSB CareerBridge",
+  },
+  description:
+    "Create your free Career Passport, improve your skills with AI, practice interviews, and find jobs. Free for candidates.",
+  applicationName: SITE_NAME,
+  manifest: "/manifest.json",
+  openGraph: {
+    type: "website",
+    siteName: SITE_NAME,
+    locale: "en_IN",
+    url: `${SITE_URL}/`,
+    title: "CareerBridge – Find Jobs & Hire Talent in Bangalore, India",
+    description:
+      "Find jobs in Bangalore and across India with CareerBridge. Create your Career Passport, discover jobs, and hire talent with AI-powered recruitment tools.",
+    images: [{ url: DEFAULT_OG_IMAGE, alt: SITE_NAME }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "CareerBridge – Find Jobs & Hire Talent in Bangalore, India",
+    description:
+      "Find jobs in Bangalore and across India with CareerBridge. AI-powered career and recruitment platform.",
+    images: [DEFAULT_OG_IMAGE],
+  },
   appleWebApp: {
     capable: true,
     title: "SRSB Career Bridge",
@@ -104,6 +139,8 @@ export default function RootLayout({
       className={`${inter.variable} ${outfit.variable} ${spaceGrotesk.variable} ${poppins.variable} ${fraunces.variable} ${manrope.variable} ${spaceMono.variable} ${baloo2.variable} h-full antialiased`}
     >
       <body className="min-h-full bg-fog font-sans text-ink">
+        <JsonLd data={organizationJsonLd()} />
+        <JsonLd data={websiteJsonLd()} />
         <GoogleTag />
         <MetaPixel />
         <AuthCookieSync />
