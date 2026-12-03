@@ -84,16 +84,8 @@ import {
 /** Rows the Reports page table shows; the Excel export includes every row. */
 const EMPLOYER_REPORT_VIEW_LIMIT = 500;
 
-type CandidateListFilters = {
-  location?: string;
-  skill?: string;
-  status?: string;
-  from?: string;
-  to?: string;
-  offset?: number;
-  limit?: number;
-  withMeta?: boolean;
-};
+type CandidateListFilters = { location?: string; skill?: string; status?: string; from?: string; to?: string };
+type CandidateListQuery = CandidateListFilters & { offset?: number; limit?: number; withMeta?: boolean };
 
 const ACCOUNT_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
 
@@ -541,7 +533,7 @@ export class AdminService {
     };
   }
 
-  async candidates(query?: string, filters: CandidateListFilters = {}) {
+  async candidates(query?: string, filters: CandidateListQuery = {}) {
     const where = this.candidateListWhere(query, filters);
     const take =
       typeof filters.limit === 'number' && Number.isFinite(filters.limit)
