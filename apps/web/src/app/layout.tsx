@@ -79,6 +79,9 @@ export const viewport: Viewport = {
   ],
 };
 
+/** Fallback metadata — public routes define their own page-specific titles and descriptions.
+ *  Brand tagline: "Build your career. Build your future."
+ */
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
@@ -86,7 +89,7 @@ export const metadata: Metadata = {
     template: "%s | SRSB CareerBridge",
   },
   description:
-    "Find jobs in Bangalore and across India with CareerBridge. Create your free Career Passport, improve your resume with AI, practice mock interviews, and help employers hire top talent.",
+    "Create your free Career Passport, improve your skills with AI, practice interviews, and find jobs. Free for candidates.",
   applicationName: SITE_NAME,
   manifest: "/manifest.json",
   openGraph: {
