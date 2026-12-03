@@ -3,6 +3,8 @@ import { getPublishedBlogPosts } from '@/data/blog-posts';
 import { SITE_URL } from '@/lib/seo';
 import { fetchPublishedJobsForSitemap } from '@/lib/server-jobs';
 
+export const dynamic = 'force-dynamic';
+
 /** Public, indexable routes only (no login, signup, dashboards, drafts, or delete-account). */
 const STATIC_ROUTES: MetadataRoute.Sitemap = [
   { url: `${SITE_URL}/`, changeFrequency: 'daily', priority: 1 },
