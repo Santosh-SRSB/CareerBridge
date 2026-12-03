@@ -6,9 +6,12 @@ import {
   CANDIDATE_TERMS_SECTIONS,
 } from '@/lib/legal/candidate-terms-content';
 
+import { canonicalUrl } from '@/lib/seo';
+
 export const metadata: Metadata = {
-  title: 'Candidate Terms & Conditions | CareerBridge',
+  title: 'Candidate Terms & Conditions',
   description: CANDIDATE_TERMS_META.subtitle,
+  alternates: { canonical: canonicalUrl('/terms') },
 };
 
 export default function TermsPage() {

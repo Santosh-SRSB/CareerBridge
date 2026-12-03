@@ -1,15 +1,30 @@
 import type { Metadata } from 'next';
 import { EmployerPricingPlans } from '@/components/employer/EmployerPricingPlans';
+import { JsonLd } from '@/components/seo/JsonLd';
+import { breadcrumbJsonLd, buildPageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
-  title: 'Employer Pricing | SRSB CareerBridge',
+export const metadata: Metadata = buildPageMetadata({
+  title: 'Employer Pricing & Hiring Plans',
   description:
-    'Starter ₹999, Growth ₹2,999, Business ₹5,999 and Enterprise custom plans. Concurrent job posts, recruiter seats and candidate database views.',
-};
+    'Compare Starter, Growth, Business, and Enterprise hiring plans on SRSB CareerBridge. Concurrent job posts, recruiter seats, and candidate database views for Indian employers.',
+  path: '/pricing',
+  keywords: [
+    'employer hiring plans India',
+    'job posting pricing Bangalore',
+    'recruitment software pricing India',
+    'talent acquisition platform',
+  ],
+});
+
+const crumbs = breadcrumbJsonLd([
+  { name: 'Home', path: '/' },
+  { name: 'Employer Pricing', path: '/pricing' },
+]);
 
 export default function PublicEmployerPricingPage() {
   return (
     <>
+      <JsonLd data={crumbs} />
       <EmployerPricingPlans />
       <p
         style={{

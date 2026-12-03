@@ -7,9 +7,12 @@ import {
   PRIVACY_SECTIONS,
 } from '@/lib/legal/privacy-content';
 
+import { canonicalUrl } from '@/lib/seo';
+
 export const metadata: Metadata = {
-  title: 'Privacy Policy | CareerBridge',
+  title: 'Privacy Policy',
   description: PRIVACY_META.subtitle,
+  alternates: { canonical: canonicalUrl('/privacy') },
 };
 
 export default function PrivacyPage() {
