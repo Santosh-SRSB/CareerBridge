@@ -380,6 +380,7 @@ export default function SuperAdminDashboardInner() {
       if (tab === 'candidates') {
         if (candidateFilters.location) params.set('location', candidateFilters.location);
         if (candidateFilters.skill) params.set('skill', candidateFilters.skill);
+        if (candidateFilters.roleCategory) params.set('roleCategory', candidateFilters.roleCategory);
         if (candidateFilters.from) params.set('from', candidateFilters.from);
         if (candidateFilters.to) params.set('to', candidateFilters.to);
         params.set('offset', '0');
@@ -429,6 +430,7 @@ export default function SuperAdminDashboardInner() {
       if (statusFilter) params.set('status', statusFilter);
       if (candidateFilters.location) params.set('location', candidateFilters.location);
       if (candidateFilters.skill) params.set('skill', candidateFilters.skill);
+      if (candidateFilters.roleCategory) params.set('roleCategory', candidateFilters.roleCategory);
       if (candidateFilters.from) params.set('from', candidateFilters.from);
       if (candidateFilters.to) params.set('to', candidateFilters.to);
       params.set('offset', String(rows.length));

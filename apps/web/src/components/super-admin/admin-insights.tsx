@@ -222,9 +222,9 @@ export function ApplicationPipelinePanel({ refreshKey = 0 }: { refreshKey?: numb
   );
 }
 
-export type CandidateFilters = { location: string; skill: string; from: string; to: string };
+export type CandidateFilters = { location: string; skill: string; roleCategory: string; from: string; to: string };
 
-export const EMPTY_CANDIDATE_FILTERS: CandidateFilters = { location: '', skill: '', from: '', to: '' };
+export const EMPTY_CANDIDATE_FILTERS: CandidateFilters = { location: '', skill: '', roleCategory: '', from: '', to: '' };
 
 export function CandidateFilterBar({
   value,
@@ -249,6 +249,7 @@ export function CandidateFilterBar({
     onApply({
       location: draft.location.trim(),
       skill: draft.skill.trim(),
+      roleCategory: draft.roleCategory,
       from: draft.from,
       to: draft.to,
     });
@@ -257,7 +258,7 @@ export function CandidateFilterBar({
   const field = 'sa-input px-3 py-2 text-sm';
   return (
     <form onSubmit={submit} className="sa-card p-3" aria-label="Candidate filters">
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
         <label className="sa-ink text-xs font-bold" htmlFor={`${id}-location`}>
           Location
           <input
@@ -277,6 +278,33 @@ export function CandidateFilterBar({
             placeholder="e.g. Excel"
             className={`${field} mt-1 w-full font-normal`}
           />
+        </label>
+        <label className="sa-ink text-xs font-bold" htmlFor={`${id}-role`}>
+          Role / Domain
+          <select
+            id={`${id}-role`}
+            value={draft.roleCategory}
+            onChange={(e) => {
+              const next = { ...draft, roleCategory: e.target.value };
+              setDraft(next);
+              onApply({
+                location: next.location.trim(),
+                skill: next.skill.trim(),
+                roleCategory: next.roleCategory,
+                from: next.from,
+                to: next.to,
+              });
+            }}
+            className={`${field} mt-1 w-full font-normal`}
+          >
+            <option value="">All roles</option>
+            <option value="IT">IT</option>
+            <option value="NON_IT">Non-IT</option>
+            <option value="SALES_MARKETING">Sales &amp; Marketing</option>
+            <option value="FINANCE">Finance &amp; Accounts</option>
+            <option value="HR">HR &amp; Recruitment</option>
+            <option value="OPERATIONS">Operations &amp; Support</option>
+          </select>
         </label>
         <label className="sa-ink text-xs font-bold" htmlFor={`${id}-from`}>
           Registered from

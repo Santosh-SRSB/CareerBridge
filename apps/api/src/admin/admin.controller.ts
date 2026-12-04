@@ -231,6 +231,7 @@ export class AdminController {
     @Query('query') query?: string,
     @Query('location') location?: string,
     @Query('skill') skill?: string,
+    @Query('roleCategory') roleCategory?: string,
     @Query('status') status?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
@@ -241,6 +242,7 @@ export class AdminController {
     return this.admin.candidates(query, {
       location,
       skill,
+      roleCategory,
       status,
       from,
       to,

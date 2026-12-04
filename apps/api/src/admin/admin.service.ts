@@ -84,7 +84,7 @@ import {
 /** Rows the Reports page table shows; the Excel export includes every row. */
 const EMPLOYER_REPORT_VIEW_LIMIT = 500;
 
-type CandidateListFilters = { location?: string; skill?: string; status?: string; from?: string; to?: string };
+type CandidateListFilters = { location?: string; skill?: string; roleCategory?: string; status?: string; from?: string; to?: string };
 type CandidateListQuery = CandidateListFilters & { offset?: number; limit?: number; withMeta?: boolean };
 
 const ACCOUNT_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'];
@@ -663,6 +663,41 @@ export class AdminService {
       });
     }
     if (skill) and.push({ skills: { some: { name: { contains: skill, mode: 'insensitive' } } } });
+    const roleCategory = filters.roleCategory?.trim().toUpperCase();
+    if (roleCategory) {
+      const IT_KEYWORDS = [
+        'software', 'developer', 'engineer', 'java', 'python', 'javascript', 'typescript',
+        'react', 'node', 'angular', 'vue', 'sql', 'mysql', 'postgres', 'mongodb', 'cloud',
+        'aws', 'azure', 'gcp', 'devops', 'qa', 'testing', 'selenium', 'automation', 'android',
+        'ios', 'flutter', 'full stack', 'fullstack', 'frontend', 'backend', 'data science',
+        'machine learning', 'artificial intelligence', 'cyber', 'networking', 'sap', 'salesforce',
+        'html', 'css', 'c++', 'c#', '.net', 'php', 'golang', 'kubernetes', 'docker', 'spring',
+        'kafka', 'linux', 'information technology', 'computer science', 'bca', 'mca', 'b.tech',
+      ];
+      const CATEGORY_KEYWORDS: Record<string, string[]> = {
+        IT: IT_KEYWORDS,
+        SALES_MARKETING: ['sales', 'marketing', 'business development', 'seo', 'digital marketing', 'crm', 'telecaller', 'inside sales'],
+        FINANCE: ['finance', 'accounting', 'accounts', 'tally', 'gst', 'audit', 'banking', 'tax', 'financial', 'chartered accountant', 'b.com', 'mba finance'],
+        HR: ['human resource', 'hr ', 'recruitment', 'recruiter', 'talent acquisition', 'payroll', 'onboarding'],
+        OPERATIONS: ['operations', 'customer support', 'bpo', 'back office', 'logistics', 'supply chain', 'admin', 'coordinator', 'support'],
+      };
+      const buildKeywordOr = (keywords: string[]) => ({
+        OR: keywords.flatMap((kw) => [
+          { skills: { some: { name: { contains: kw, mode: 'insensitive' } } } },
+          { careerInterests: { contains: kw, mode: 'insensitive' } },
+          { about: { contains: kw, mode: 'insensitive' } },
+          { highestEducation: { contains: kw, mode: 'insensitive' } },
+          { experiences: { some: { role: { contains: kw, mode: 'insensitive' } } } },
+        ]),
+      });
+      if (roleCategory === 'NON_IT') {
+        and.push({ NOT: buildKeywordOr(IT_KEYWORDS) });
+      } else if (CATEGORY_KEYWORDS[roleCategory]) {
+        and.push(buildKeywordOr(CATEGORY_KEYWORDS[roleCategory]));
+      } else {
+        and.push(buildKeywordOr([roleCategory]));
+      }
+    }
     if (status) and.push({ user: { status } });
     if (from || to) and.push({ createdAt: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } });
     return and.length ? ({ AND: and } as never) : undefined;
