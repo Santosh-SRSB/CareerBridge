@@ -512,7 +512,7 @@ export function DetailPanel({
                 label="Active jobs"
                 value={
                   plan
-                    ? `${txt(plan.activeJobs)} / ${plan.activeJobLimit == null ? 'Unlimited' : txt(plan.activeJobLimit)}`
+                    ? `${txt(plan.activeJobs)} / ${!plan.activeJobLimit ? 'Unlimited' : txt(plan.activeJobLimit)}`
                     : null
                 }
               />
@@ -652,8 +652,8 @@ export function DetailPanel({
                 <input
                   className="sa-input text-sm"
                   type="number"
-                  min={1}
-                  placeholder="Jobs"
+                  min={0}
+                  placeholder="Jobs (0 = Unlimited)"
                   value={offerJobs}
                   onChange={(e) => setOfferJobs(e.target.value)}
                 />
@@ -686,7 +686,7 @@ export function DetailPanel({
                     await createAdminEnterpriseOffer(employerId, {
                       amountPaise: Math.round(amountInr * 100),
                       durationDays: Number(offerDays) || 90,
-                      activeJobLimit: Number(offerJobs) || 20,
+                      activeJobLimit: offerJobs.trim() === '' ? 0 : Math.max(0, Math.trunc(Number(offerJobs) || 0)),
                       loginSeats: Number(offerSeats) || 10,
                       candidateViewCredits: Number(offerViews) || 5000,
                       validDays: 30,

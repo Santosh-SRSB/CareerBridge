@@ -534,7 +534,8 @@ export class AdminService {
   }
 
   async candidates(query?: string, filters: CandidateListQuery = {}) {
-    const where = this.candidateListWhere(query, filters);
+    const q = query?.trim();
+    const where = this.candidateListWhere(q, filters);
     const take =
       typeof filters.limit === 'number' && Number.isFinite(filters.limit)
         ? Math.min(Math.max(1, Math.trunc(filters.limit)), 200)
@@ -544,6 +545,11 @@ export class AdminService {
         ? Math.max(0, Math.trunc(filters.offset))
         : 0;
 
+    // When a search query is active, fetch a broader pool so name-prefix matches
+    // are ranked ahead of location/email/substring matches even if older.
+    const dbTake = q ? Math.max(skip + take, 500) : take;
+    const dbSkip = q ? 0 : skip;
+
     const findQuery = this.prisma.candidate.findMany({
       where,
       include: {
@@ -552,13 +558,39 @@ export class AdminService {
         _count: { select: { applications: true, resumes: true } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      ...(skip > 0 ? { skip } : {}),
-      take,
+      ...(dbSkip > 0 ? { skip: dbSkip } : {}),
+      take: dbTake,
     });
 
-    const [rows, total] = filters.withMeta
+    const [rawRows, total] = filters.withMeta
       ? await Promise.all([findQuery, this.prisma.candidate.count({ where })])
       : [await findQuery, null];
+
+    let rows = rawRows;
+    if (q) {
+      const qLower = q.toLowerCase();
+      const score = (row: (typeof rawRows)[number]) => {
+        const first = (row.firstName || '').trim().toLowerCase();
+        const last = (row.lastName || '').trim().toLowerCase();
+        const full = [first, last].filter(Boolean).join(' ');
+        const words = full.split(/\s+/).filter(Boolean);
+        if (full === qLower || first === qLower) return 0;
+        if (first.startsWith(qLower)) return 1;
+        if (last.startsWith(qLower) || words.some((w) => w.startsWith(qLower))) return 2;
+        if (full.includes(qLower)) return 3;
+        const email = (row.user.email || '').toLowerCase();
+        const phone = (row.user.phone || '').toLowerCase();
+        if (email.includes(qLower) || phone.includes(qLower)) return 4;
+        return 5;
+      };
+      rows = [...rawRows]
+        .sort((a, b) => {
+          const diff = score(a) - score(b);
+          if (diff !== 0) return diff;
+          return b.createdAt.getTime() - a.createdAt.getTime();
+        })
+        .slice(skip, skip + take);
+    }
 
     const items = rows.map((row) => ({
       id: row.id,
@@ -617,6 +649,7 @@ export class AdminService {
             { state: { contains: token, mode: 'insensitive' } },
             { user: { email: { contains: token, mode: 'insensitive' } } },
             { user: { phone: { contains: token, mode: 'insensitive' } } },
+            { skills: { some: { name: { contains: token, mode: 'insensitive' } } } },
           ],
         });
       }

@@ -1731,7 +1731,7 @@ export default function SuperAdminDashboardInner() {
                             {cell(row.companyName)} · {cell(row.planName)}
                           </p>
                           <p className="sa-muted text-xs">
-                            Seats {cell(row.loginSeats)} · Jobs {cell(row.activeJobLimit)} · Views{' '}
+                            Seats {cell(row.loginSeats)} · Jobs {row.activeJobLimit === 0 ? 'Unlimited' : cell(row.activeJobLimit)} · Views{' '}
                             {cell(row.candidateViewCredits)}
                             {row.invoiceNumber ? ` · Invoice ${cell(row.invoiceNumber)}` : ''}
                           </p>

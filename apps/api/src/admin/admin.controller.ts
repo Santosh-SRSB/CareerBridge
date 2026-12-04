@@ -126,8 +126,8 @@ class CreateEnterpriseOfferDto {
 
   @Type(() => Number)
   @IsInt()
-  @Min(1)
-  @Max(500)
+  @Min(0)
+  @Max(100000)
   activeJobLimit: number;
 
   @Type(() => Number)

@@ -367,7 +367,7 @@ export default function EmployerBillingPage() {
                       <strong>₹{Math.round(offer.amountPaise / 100).toLocaleString('en-IN')}</strong>
                       <span className="cb-bill__sub" style={{ display: 'inline', margin: 0 }}>
                         {' '}
-                        · {offer.durationDays} days · {offer.activeJobLimit} jobs · {offer.loginSeats} seats ·{' '}
+                        · {offer.durationDays} days · {offer.activeJobLimit === 0 ? 'Unlimited' : offer.activeJobLimit} jobs · {offer.loginSeats} seats ·{' '}
                         {offer.candidateViewCredits} views
                       </span>
                     </div>
