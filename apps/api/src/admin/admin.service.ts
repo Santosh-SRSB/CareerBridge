@@ -687,7 +687,7 @@ export class AdminService {
           { careerInterests: { contains: kw, mode: 'insensitive' } },
           { about: { contains: kw, mode: 'insensitive' } },
           { highestEducation: { contains: kw, mode: 'insensitive' } },
-          { experiences: { some: { role: { contains: kw, mode: 'insensitive' } } } },
+          { experiences: { some: { jobTitle: { contains: kw, mode: 'insensitive' } } } },
         ]),
       });
       if (roleCategory === 'NON_IT') {
