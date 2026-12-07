@@ -37,6 +37,9 @@ function makeService(
     lookupThrows?: boolean;
     template?: TemplateReply;
     textFails?: boolean;
+    env?: Row;
+    /** The database refuses to record an outbound message (e.g. unreachable). */
+    dbDown?: boolean;
   } = {},
 ) {
   const sent: Row[] = [];
@@ -65,10 +68,22 @@ function makeService(
         const found = rows.filter((r) => matches(r, where)).sort((a, b) => b.createdAt - a.createdAt);
         return found[0] ?? null;
       },
+      findUnique: async ({ where }: Row) =>
+        rows.find((r) => r.idempotencyKey && r.idempotencyKey === where.idempotencyKey) ?? null,
       create: async ({ data }: Row) => {
+        if (opts.dbDown && data.direction === 'OUTBOUND') throw new Error('connection refused');
+        // emulates the UNIQUE index on idempotency_key (NULLs never conflict)
+        if (data.idempotencyKey && rows.some((r) => r.idempotencyKey === data.idempotencyKey)) {
+          throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+        }
         const row = { id: `rec-${rows.length}`, createdAt: new Date(), ...data };
         rows.push(row);
         return row;
+      },
+      updateMany: async ({ where, data }: Row) => {
+        const hit = rows.filter((r) => matches(r, where));
+        for (const r of hit) Object.assign(r, data);
+        return { count: hit.length };
       },
       update: async ({ where, data }: Row) => {
         const row = rows.find((r) => r.id === where.id)!;
@@ -80,7 +95,12 @@ function makeService(
   const svc = new WhatsAppService(
     {
       get: (k: string, d?: unknown) =>
-        ({ WHATSAPP_PHONE_NUMBER_ID: '1', WHATSAPP_DISPLAY_PHONE: '+919513791117' } as Row)[k] ?? d,
+        ({
+          WHATSAPP_PHONE_NUMBER_ID: '1',
+          WHATSAPP_DISPLAY_PHONE: '+919513791117',
+          WHATSAPP_VERIFY_TEMPLATE_URLS: 'false',
+          ...opts.env,
+        } as Row)[k] ?? d,
     } as any,
     prisma as any,
   );

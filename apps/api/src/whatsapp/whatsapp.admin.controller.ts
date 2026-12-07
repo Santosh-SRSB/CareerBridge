@@ -1,36 +1,49 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Logger, Post, Query, UseGuards } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { UserType } from '../prisma/client';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { PrismaService } from '../prisma/prisma.service';
-import { WhatsAppService } from './whatsapp.service';
+import { WhatsAppService, maskPhone } from './whatsapp.service';
 import { WhatsAppWebhookService } from './whatsapp.webhook.service';
 import { InterviewWhatsAppService } from './interview-whatsapp.service';
 import type { ReminderKind } from './whatsapp.types';
 
-class SendTestDto {
+/** A phone number as typed by an operator: optional +, digits, spaces, dashes, brackets. */
+const PHONE_PATTERN = /^\+?[0-9][0-9\s()-]{6,18}[0-9]$/;
+
+export class SendTestDto {
   @IsString()
   @MinLength(8)
+  @MaxLength(24)
+  @Matches(PHONE_PATTERN, { message: 'to must be a phone number' })
   to!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(1000)
   body?: string;
 }
 
-class SendInviteDto {
+export class SendInviteDto {
   @IsString()
   @MinLength(2)
+  @MaxLength(100)
   candidateName!: string;
 
   @IsString()
   @MinLength(8)
+  @MaxLength(24)
+  @Matches(PHONE_PATTERN, { message: 'to must be a phone number' })
   to!: string;
 
   @IsString()
   @MinLength(2)
+  @MaxLength(150)
   jobTitle!: string;
 
   @IsOptional()
@@ -39,42 +52,61 @@ class SendInviteDto {
   companyName?: string;
 
   @IsString()
+  @MaxLength(32)
   interviewDate!: string;
 
   @IsString()
+  @MaxLength(16)
   interviewTime!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   interviewId?: string;
 
   @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(480)
   durationMin?: number;
 }
 
-class SimulateWebhookDto {
+export class SimulateWebhookDto {
   @IsIn(['CONFIRM', 'RESCHEDULE', 'SLOT', 'DECLINE'])
   action!: 'CONFIRM' | 'RESCHEDULE' | 'SLOT' | 'DECLINE';
 
   @IsString()
+  @MaxLength(64)
   interviewId!: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(40)
   slotIso?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(32)
   fromPhone?: string;
 }
 
-class ReminderDto {
+export class ReminderDto {
   @IsString()
+  @MaxLength(64)
   interviewId!: string;
 
   @IsIn(['24h', '2h', '15m'])
   kind!: ReminderKind;
 }
+
+export class ResendInviteDto {
+  @IsString()
+  @MaxLength(64)
+  interviewId!: string;
+}
+
+/** Every endpoint below that can make WhatsApp send something (or change an interview). */
+const SEND_LIMIT = { default: { limit: 20, ttl: 60_000 } };
 
 @ApiTags('admin-whatsapp')
 @ApiBearerAuth()
@@ -82,12 +114,54 @@ class ReminderDto {
 @Roles(UserType.SUPER_ADMIN, UserType.PLATFORM_ADMIN, UserType.PLATFORM_OPERATOR)
 @Controller('admin/integrations/whatsapp')
 export class WhatsAppAdminController {
+  private readonly logger = new Logger(WhatsAppAdminController.name);
+
   constructor(
     private readonly whatsapp: WhatsAppService,
     private readonly webhook: WhatsAppWebhookService,
     private readonly interviewNotify: InterviewWhatsAppService,
     private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
   ) {}
+
+  /**
+   * Optional guard rail for the ad-hoc test endpoints: when WHATSAPP_TEST_ALLOWED_RECIPIENTS is set
+   * (comma-separated numbers) only those recipients may be messaged. Unset = unchanged behaviour.
+   */
+  assertRecipientAllowed(to: string) {
+    const raw = (this.config.get<string>('WHATSAPP_TEST_ALLOWED_RECIPIENTS') || '').trim();
+    if (!raw) return;
+    const normalise = (value: string) => {
+      const digits = value.replace(/\D/g, '');
+      return digits.length === 10 ? `91${digits}` : digits;
+    };
+    const allowed = raw.split(',').map(normalise).filter(Boolean);
+    if (!allowed.includes(normalise(to))) {
+      throw new ForbiddenException('Recipient is not on the WhatsApp test allow-list.');
+    }
+  }
+
+  /** Who did what. Never stores message bodies, tokens or full phone numbers. Best effort: a logging failure must not hide the action. */
+  async audit(
+    user: { id?: string } | undefined,
+    action: string,
+    resourceId: string | null,
+    detail: Record<string, unknown>,
+  ) {
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: user?.id || null,
+          action,
+          resourceType: 'WHATSAPP',
+          resourceId,
+          newValue: JSON.stringify(detail),
+        },
+      });
+    } catch (err) {
+      this.logger.error(`Audit write failed for ${action} (${err instanceof Error ? err.constructor.name : 'error'})`);
+    }
+  }
 
   @Get('status')
   status() {
@@ -114,16 +188,27 @@ export class WhatsAppAdminController {
   }
 
   @Post('test/send')
-  async sendTest(@Body() dto: SendTestDto) {
-    return this.whatsapp.sendText({
+  @Throttle(SEND_LIMIT)
+  async sendTest(@Body() dto: SendTestDto, @CurrentUser() user?: { id: string }) {
+    this.assertRecipientAllowed(dto.to);
+    const sent = await this.whatsapp.sendText({
       to: dto.to,
       body: dto.body || 'This is a test message from the CareerBridge Resume & Jobs platform.',
       messageType: 'test_text',
     });
+    await this.audit(user, 'WHATSAPP_TEST_SEND', null, {
+      to: maskPhone(dto.to),
+      messageType: 'test_text',
+      outcome: (sent as { outcome?: string }).outcome ?? null,
+      ok: sent.ok,
+    });
+    return sent;
   }
 
   @Post('test/invitation')
-  async sendInvitation(@Body() dto: SendInviteDto) {
+  @Throttle(SEND_LIMIT)
+  async sendInvitation(@Body() dto: SendInviteDto, @CurrentUser() user?: { id: string }) {
+    this.assertRecipientAllowed(dto.to);
     const scheduledAt = parseDateTime(dto.interviewDate, dto.interviewTime);
     const interviewId = dto.interviewId || `test_${Date.now()}`;
 
@@ -147,22 +232,37 @@ export class WhatsAppAdminController {
       durationMin: dto.durationMin || 20,
       interviewId: persistedId,
     });
+    await this.audit(user, 'WHATSAPP_TEST_INVITATION', persistedId, {
+      to: maskPhone(dto.to),
+      messageType: 'interview_invitation',
+      outcome: (sent as { outcome?: string }).outcome ?? null,
+      ok: sent.ok,
+    });
     return { ...sent, interviewId: persistedId, scheduledAt: scheduledAt.toISOString() };
   }
 
   @Post('test/simulate-webhook')
-  simulate(@Body() dto: SimulateWebhookDto) {
-    return this.webhook.simulateButton(dto);
+  @Throttle(SEND_LIMIT)
+  async simulate(@Body() dto: SimulateWebhookDto, @CurrentUser() user?: { id: string }) {
+    const result = await this.webhook.simulateButton(dto);
+    await this.audit(user, 'WHATSAPP_SIMULATE_WEBHOOK', dto.interviewId, { action: dto.action });
+    return result;
   }
 
   @Post('test/reminder')
-  reminder(@Body() dto: ReminderDto) {
-    return this.webhook.sendReminderNow(dto.interviewId, dto.kind);
+  @Throttle(SEND_LIMIT)
+  async reminder(@Body() dto: ReminderDto, @CurrentUser() user?: { id: string }) {
+    const result = await this.webhook.sendReminderNow(dto.interviewId, dto.kind);
+    await this.audit(user, 'WHATSAPP_TEST_REMINDER', dto.interviewId, { kind: dto.kind });
+    return result;
   }
 
   @Post('test/resend-invite')
-  resend(@Body() body: { interviewId: string }) {
-    return this.interviewNotify.sendInvitationNow(body.interviewId);
+  @Throttle(SEND_LIMIT)
+  async resend(@Body() body: ResendInviteDto, @CurrentUser() user?: { id: string }) {
+    const result = await this.interviewNotify.sendInvitationNow(body.interviewId);
+    await this.audit(user, 'WHATSAPP_RESEND_INVITE', body.interviewId, {});
+    return result;
   }
 
   @Get('messages')

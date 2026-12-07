@@ -92,14 +92,19 @@ export class InterviewWhatsAppService {
       timeZone: interview.timezone,
     });
 
-    await this.prisma.employerInterview.update({
-      where: { id: interviewId },
-      data: {
-        whatsappStatus: sent.ok
-          ? kind === 'reschedule' ? 'RESCHEDULE_INVITE_SENT' : 'INVITE_SENT'
-          : kind === 'reschedule' ? 'RESCHEDULE_INVITE_FAILED' : 'INVITE_FAILED',
-      },
-    });
+    // A duplicate or an unconfirmed send says nothing new: the earlier send may well have gone out, so
+    // it must not be relabelled as FAILED. Only a definite outcome updates the interview.
+    const outcome = (sent as { outcome?: string }).outcome;
+    if (outcome !== 'duplicate' && outcome !== 'ambiguous') {
+      await this.prisma.employerInterview.update({
+        where: { id: interviewId },
+        data: {
+          whatsappStatus: sent.ok
+            ? kind === 'reschedule' ? 'RESCHEDULE_INVITE_SENT' : 'INVITE_SENT'
+            : kind === 'reschedule' ? 'RESCHEDULE_INVITE_FAILED' : 'INVITE_FAILED',
+        },
+      });
+    }
 
     // Reminders are scheduled only after CONFIRM (not on invitation) — see scheduleReminders.
     if (sent.ok && kind === 'initial') {

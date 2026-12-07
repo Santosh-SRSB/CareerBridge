@@ -90,11 +90,16 @@ export class WhatsAppWebhookService {
     errors?: Array<{ code?: number; title?: string; message?: string }>;
   }) {
     if (!status.id || !status.status) return;
-    await this.whatsapp.markDeliveryStatus(status.id, status.status, status.timestamp);
+    const outcome = await this.whatsapp.applyDeliveryStatus(status.id, status.status, status.timestamp);
+    // Unknown message ids (another number, a test, a replay) are ignored: nothing is created or logged.
+    if (!outcome.matched) return;
+    // Late / duplicate callbacks are ignored too: they must not rewrite the stored failure reason or
+    // add misleading entries to the event log.
+    if (!outcome.applied) return;
     if (status.status === 'failed' && status.errors?.length) {
       await this.prisma.whatsAppMessage
         .updateMany({
-          where: { whatsappMessageId: status.id },
+          where: { whatsappMessageId: status.id, status: 'FAILED' },
           data: {
             errorJson: JSON.stringify(
               status.errors.map((e) => ({
@@ -118,8 +123,9 @@ export class WhatsAppWebhookService {
             : 'INFO';
     this.whatsapp.events.push({
       kind,
-      summary: `Status ${status.status} for ${status.id}`,
-      detail: { whatsappMessageId: status.id, status: status.status },
+      // A WhatsApp message id embeds the recipient's number, so only its tail is shown.
+      summary: `Status ${status.status} for …${status.id.slice(-8)}`,
+      detail: { whatsappMessageId: `…${status.id.slice(-8)}`, status: status.status },
     });
   }
 
