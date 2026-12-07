@@ -2343,9 +2343,19 @@ export class EmployersService {
             reason: cancelReason,
           }),
         );
+        let whatsappCancel: 'SENT' | 'FAILED' | 'SKIPPED_NO_OPT_IN' | 'SKIPPED_BY_EMPLOYER' = 'SKIPPED_BY_EMPLOYER';
+        if (prefs.whatsapp) {
+          whatsappCancel = consentedWhatsAppNumber(updated.application.candidate) ? 'FAILED' : 'SKIPPED_NO_OPT_IN';
+          if (whatsappCancel === 'FAILED') {
+            const sent = await this.interviewWhatsApp
+              .sendCancellationNow(updated.id)
+              .catch(() => ({ ok: false as const, reason: 'error' }));
+            whatsappCancel = sent.ok ? 'SENT' : 'FAILED';
+          }
+        }
         return {
           ...this.toInterview(updated),
-          delivery: { inApp: inAppCancel, email: emailCancel, whatsapp: 'NOT_SUPPORTED' as const },
+          delivery: { inApp: inAppCancel, email: emailCancel, whatsapp: whatsappCancel },
         };
       }
 
@@ -2497,12 +2507,14 @@ export class EmployersService {
       whatsapp = 'SKIPPED_NO_OPT_IN';
       if (phone) {
         const sent = await this.whatsapp
-          .sendText({
+          .sendFeedbackRequest({
             to: phone,
             candidateId: candidate.id,
             interviewId: interview.id,
-            messageType: 'interview_feedback_request',
-            body: `Hi ${firstName}, ${company} would like your feedback on the ${jobTitle} interview.\n\nShare feedback: ${feedbackUrl}`,
+            candidateName: firstName,
+            companyName: company,
+            jobTitle,
+            feedbackUrl,
           })
           .catch(() => ({ ok: false as const }));
         whatsapp = sent.ok ? 'SENT' : 'FAILED';

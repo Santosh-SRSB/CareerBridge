@@ -264,6 +264,7 @@ function harness(opts: Opts = {}) {
     enqueueKinds: [] as string[],
     rescheduleEmails: [] as Row[],
     confirmNow: [] as string[],
+    cancelNow: [] as string[],
     sendText: [] as Row[],
     notifications: [] as Row[],
     emails: 0,
@@ -500,9 +501,17 @@ function harness(opts: Opts = {}) {
       calls.confirmNow.push(id);
       return { ok: true };
     },
+    sendCancellationNow: async (id: string) => {
+      calls.cancelNow.push(id);
+      return { ok: true };
+    },
   };
   const whatsapp = {
     sendText: async (input: Row) => {
+      calls.sendText.push(input);
+      return opts.sendTextResult ?? { ok: false };
+    },
+    sendFeedbackRequest: async (input: Row) => {
       calls.sendText.push(input);
       return opts.sendTextResult ?? { ok: false };
     },
@@ -1777,7 +1786,14 @@ describe('Fix 10 — interview scheduling', () => {
     assert.equal(note?.title, 'Interview cancelled');
     assert.equal(res.delivery.inApp, 'CREATED');
     assert.equal(res.delivery.email, 'NOT_CONFIGURED');
-    assert.equal(res.delivery.whatsapp, 'NOT_SUPPORTED');
+    assert.equal(res.delivery.whatsapp, 'SENT');
+    assert.deepEqual(h.calls.cancelNow, [iv.id]);
+  });
+  it('cancelling respects the employer WhatsApp "off" setting', async () => {
+    const off: any = await h.svc.scheduleInterview('uA', schedule({ notifyWhatsApp: false }));
+    const resOff: any = await h.svc.updateInterviewStatus('uA', off.id, 'cancel');
+    assert.equal(resOff.delivery.whatsapp, 'SKIPPED_BY_EMPLOYER');
+    assert.equal(h.calls.cancelNow.length, 0);
   });
   it('a cancelled interview leaves the normal list but stays stored, notified, and listed as cancelled history', async () => {
     const scheduled: any = await h.svc.scheduleInterview('uA', schedule());
@@ -1905,14 +1921,14 @@ describe('Fix 11 — WhatsApp guards (no Graph calls)', () => {
       durationMin: 30,
       timezone: 'Asia/Kolkata',
       candidateId: CAND,
-      application: { candidate: { firstName: 'A' }, job: { title: 'Role' } },
+      application: { candidate: { firstName: 'A' }, job: { title: 'Role', employer: { companyName: 'Acme' } } },
     };
     const svc = new InterviewWhatsAppService(
       { employerInterview: { findUnique: async () => row, update: async () => row } } as any,
       {
         events: { push: () => undefined },
         sendInterviewInvitation: async (input: Row) => (invites.push(input), { ok: true }),
-        sendText: async (input: Row) => (texts.push(input), { ok: true }),
+        sendMeetingLink: async (input: Row) => (texts.push(input), { ok: true }),
       } as any,
       { resolveNotifyPhone: () => '+919800000001' } as any,
       {} as any,
@@ -1920,7 +1936,8 @@ describe('Fix 11 — WhatsApp guards (no Graph calls)', () => {
     );
     await svc.sendInvitationNow('I', 'initial');
     assert.equal(invites.length, 1);
-    assert.match(String(texts[0]?.body), /Meeting link: https:\/\/meet\.google\.com\/old-link/);
+    assert.equal(texts[0]?.meetingUrl, 'https://meet.google.com/old-link');
+    assert.equal(texts[0]?.companyName, 'Acme');
     await svc.sendInvitationNow('I', 'reschedule');
     assert.equal(invites.length, 2);
     assert.equal(texts.length, 1, 'reschedule must not resend the meeting link');

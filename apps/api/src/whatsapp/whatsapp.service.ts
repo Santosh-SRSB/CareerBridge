@@ -3,11 +3,22 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { WhatsAppEventLog } from './whatsapp.event-log';
 import {
+  buildCancellationText,
   buildConfirmationText,
   buildInvitationText,
   buildReminderText,
+  cancellationTemplateParams,
+  confirmationTemplateParams,
   confirmPayload,
+  feedbackTemplateParams,
+  invitationCompanyName,
   invitationTemplateParams,
+  isOutOfWindowError,
+  meetingLinkTemplateParams,
+  REMINDER_LOGICAL_TEMPLATE,
+  reminderTemplateParams,
+  SERVICE_WINDOW_MS,
+  SERVICE_WINDOW_SAFETY_MS,
   RESCHEDULE_BUTTON_TEXT,
   RESCHEDULE_REQUEST_TEXT,
   reschedulePayload,
@@ -395,6 +406,44 @@ export class WhatsAppService {
     });
   }
 
+  /**
+   * Whether WhatsApp currently allows a free-form message to this number: true when the candidate
+   * wrote to us within the last 24 hours (a button tap counts). `null` = could not be determined.
+   */
+  async hasOpenServiceWindow(to: string): Promise<boolean | null> {
+    try {
+      const wa = toWaId(to);
+      const last = await this.prisma.whatsAppMessage.findFirst({
+        where: { direction: 'INBOUND', fromPhone: { in: [wa, `+${wa}`] } },
+        orderBy: { createdAt: 'desc' },
+        select: { sentAt: true, createdAt: true },
+      });
+      if (!last) return false;
+      const at = (last.sentAt ?? last.createdAt).getTime();
+      return Date.now() - at < SERVICE_WINDOW_MS - SERVICE_WINDOW_SAFETY_MS;
+    } catch (err) {
+      this.logger.warn(`Service-window lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Sends the free-form message while the 24-hour window is open and the approved template
+   * otherwise. If Meta still rejects the free-form message as out-of-window, the template is sent.
+   */
+  private async sendWithTemplateFallback(
+    to: string,
+    freeForm: () => Promise<{ ok: boolean; error?: unknown }>,
+    template: () => Promise<{ ok: boolean }>,
+  ) {
+    const open = await this.hasOpenServiceWindow(to);
+    if (open !== false) {
+      const sent = await freeForm();
+      if (sent.ok || !isOutOfWindowError((sent as { error?: unknown }).error)) return sent;
+    }
+    return template();
+  }
+
   async sendInterviewConfirmation(input: {
     to: string;
     candidateName: string;
@@ -404,13 +453,125 @@ export class WhatsAppService {
     timeZone?: string;
     meetingUrl?: string | null;
   }) {
-    return this.sendText({
-      to: input.to,
-      body: buildConfirmationText(input),
-      candidateId: input.candidateId,
-      interviewId: input.interviewId,
-      messageType: 'interview_confirmation',
-    });
+    const messageType = 'interview_confirmation';
+    return this.sendWithTemplateFallback(
+      input.to,
+      () =>
+        this.sendText({
+          to: input.to,
+          body: buildConfirmationText(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+      () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: 'INTERVIEW_CONFIRMATION',
+          bodyParams: confirmationTemplateParams(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+    );
+  }
+
+  /** Meeting link after the invitation: the candidate has not replied yet, so this is usually a template. */
+  async sendMeetingLink(input: {
+    to: string;
+    candidateName: string;
+    jobTitle: string;
+    companyName: string | null | undefined;
+    meetingUrl: string;
+    candidateId?: string;
+    interviewId?: string;
+  }) {
+    const messageType = 'interview_meeting_link';
+    return this.sendWithTemplateFallback(
+      input.to,
+      () =>
+        this.sendText({
+          to: input.to,
+          body: `Meeting link: ${input.meetingUrl}`,
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+      () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: 'INTERVIEW_MEETING_LINK',
+          bodyParams: meetingLinkTemplateParams(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+    );
+  }
+
+  async sendInterviewCancellation(input: {
+    to: string;
+    candidateName: string;
+    jobTitle: string;
+    companyName: string | null | undefined;
+    scheduledAt: Date;
+    timeZone?: string;
+    candidateId?: string;
+    interviewId?: string;
+  }) {
+    const messageType = 'interview_cancelled';
+    return this.sendWithTemplateFallback(
+      input.to,
+      () =>
+        this.sendText({
+          to: input.to,
+          body: buildCancellationText(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+      () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: 'INTERVIEW_CANCELLED',
+          bodyParams: cancellationTemplateParams(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+    );
+  }
+
+  async sendFeedbackRequest(input: {
+    to: string;
+    candidateName: string;
+    companyName: string | null | undefined;
+    jobTitle: string;
+    feedbackUrl: string;
+    candidateId?: string;
+    interviewId?: string;
+  }) {
+    const messageType = 'interview_feedback_request';
+    return this.sendWithTemplateFallback(
+      input.to,
+      () =>
+        this.sendText({
+          to: input.to,
+          body: `Hi ${input.candidateName}, ${invitationCompanyName(input.companyName)} would like your feedback on the ${input.jobTitle} interview.\n\nShare feedback: ${input.feedbackUrl}`,
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+      () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: 'INTERVIEW_FEEDBACK_AVAILABLE',
+          bodyParams: feedbackTemplateParams(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+    );
   }
 
   async sendReminder(input: {
@@ -425,23 +586,36 @@ export class WhatsAppService {
     timeZone?: string;
   }) {
     const body = buildReminderText(input.kind, input);
-    if (input.kind === '15m' && input.meetingUrl) {
-      return this.sendInteractiveButtons({
-        to: input.to,
-        body,
-        candidateId: input.candidateId,
-        interviewId: input.interviewId,
-        messageType: `interview_reminder_${input.kind}`,
-        buttons: [{ id: startPayload(input.interviewId), title: 'Start Interview' }],
-      });
-    }
-    return this.sendText({
-      to: input.to,
-      body,
-      candidateId: input.candidateId,
-      interviewId: input.interviewId,
-      messageType: `interview_reminder_${input.kind}`,
-    });
+    const messageType = `interview_reminder_${input.kind}`;
+    return this.sendWithTemplateFallback(
+      input.to,
+      () =>
+        input.kind === '15m' && input.meetingUrl
+          ? this.sendInteractiveButtons({
+              to: input.to,
+              body,
+              candidateId: input.candidateId,
+              interviewId: input.interviewId,
+              messageType,
+              buttons: [{ id: startPayload(input.interviewId), title: 'Start Interview' }],
+            })
+          : this.sendText({
+              to: input.to,
+              body,
+              candidateId: input.candidateId,
+              interviewId: input.interviewId,
+              messageType,
+            }),
+      () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: REMINDER_LOGICAL_TEMPLATE[input.kind],
+          bodyParams: reminderTemplateParams(input.kind, input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType,
+        }),
+    );
   }
 
   parseInteractivePayload(raw: string | undefined) {

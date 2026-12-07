@@ -103,17 +103,59 @@ export class InterviewWhatsAppService {
 
     // Reminders are scheduled only after CONFIRM (not on invitation) — see scheduleReminders.
     if (sent.ok && kind === 'initial') {
-      await this.whatsapp
-        .sendText({
+      const link = await this.whatsapp
+        .sendMeetingLink({
           to: phone,
-          body: `Meeting link: ${interviewMeetingUrl(this.config, interview)}`,
+          candidateName: interview.application.candidate.firstName || 'there',
+          jobTitle: interview.application.job.title,
+          companyName: interview.application.job.employer?.companyName,
+          meetingUrl: interviewMeetingUrl(this.config, interview),
           candidateId: interview.candidateId,
           interviewId: interview.id,
-          messageType: 'interview_meeting_link',
         })
-        .catch(() => undefined);
+        .catch((err: unknown) => {
+          this.logger.warn(
+            `Meeting link send threw interviewId=${interview.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return { ok: false as const };
+        });
+      if (!link.ok) {
+        this.logger.warn(`Meeting link WhatsApp not delivered interviewId=${interview.id}`);
+      }
     }
     return sent;
+  }
+
+  /** Employer cancelled the interview: tell the candidate on WhatsApp (template outside the 24h window). */
+  async sendCancellationNow(interviewId: string) {
+    const interview = await this.prisma.employerInterview.findUnique({
+      where: { id: interviewId },
+      include: {
+        application: {
+          include: {
+            candidate: { include: { user: true } },
+            job: { include: { employer: { select: { companyName: true } } } },
+          },
+        },
+      },
+    });
+    if (!interview) return { ok: false as const, reason: 'not_found' };
+    if (!parseNotifyPrefs(interview.notes).whatsapp) return { ok: false as const, reason: 'skipped_by_employer' };
+
+    const phone = this.webhook.resolveNotifyPhone(interview.application.candidate);
+    if (!phone) return { ok: false as const, reason: 'no_phone' };
+
+    const sent = await this.whatsapp.sendInterviewCancellation({
+      to: phone,
+      candidateName: interview.application.candidate.firstName || 'there',
+      jobTitle: interview.application.job.title,
+      companyName: interview.application.job.employer?.companyName,
+      scheduledAt: interview.scheduledAt,
+      timeZone: interview.timezone,
+      candidateId: interview.candidateId,
+      interviewId: interview.id,
+    });
+    return sent.ok ? sent : { ...sent, reason: 'send_failed' };
   }
 
   markRescheduleNeeded(interviewId: string, source: 'PORTAL' | 'WHATSAPP') {
@@ -144,9 +186,12 @@ export class InterviewWhatsAppService {
       meetingUrl: interviewMeetingUrl(this.config, interview),
     });
 
-    if (sent.ok) {
-      await this.scheduleReminders(interview.id, interview.scheduledAt);
-    }
+    // The interview is confirmed whether or not this message got through, so reminders always follow.
+    await this.scheduleReminders(interview.id, interview.scheduledAt).catch((err: unknown) =>
+      this.logger.warn(
+        `Reminder scheduling failed interviewId=${interview.id}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
 
     return sent;
   }

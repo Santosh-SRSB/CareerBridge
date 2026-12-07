@@ -1,9 +1,9 @@
 import type { ReminderKind, WhatsAppTemplateName } from './whatsapp.types';
-
 /** Meta template name mapping — override via env WHATSAPP_TEMPLATE_* */
 export const DEFAULT_TEMPLATE_NAMES: Record<WhatsAppTemplateName, string> = {
   INTERVIEW_INVITATION: 'interview_invitation',
   INTERVIEW_CONFIRMATION: 'interview_confirmation',
+  INTERVIEW_MEETING_LINK: 'interview_meeting_link',
   INTERVIEW_RESCHEDULE: 'interview_reschedule',
   INTERVIEW_REMINDER_24H: 'interview_reminder_24h',
   INTERVIEW_REMINDER_2H: 'interview_reminder_2h',
@@ -77,6 +77,130 @@ export function invitationTemplateParams(input: {
 }) {
   const { dateLabel, timeLabel } = formatInterviewWhen(input.scheduledAt, input.timeZone);
   return [input.candidateName, input.jobTitle, dateLabel, timeLabel, invitationCompanyName(input.companyName)];
+}
+
+/**
+ * Meta rejects template parameters that are empty, or contain newlines, tabs or runs of more than
+ * four spaces (#132018). Collapse whitespace and fall back so a send is never refused for that.
+ */
+export function templateParam(raw: string | null | undefined, fallback = '-') {
+  return (raw || '').replace(/\s+/g, ' ').trim() || fallback;
+}
+
+/** WhatsApp only allows free-form messages for 24 hours after the candidate's last message. */
+export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** Margin so a message sent at the edge of the window is not rejected in flight. */
+export const SERVICE_WINDOW_SAFETY_MS = 15 * 60 * 1000;
+
+/** Meta error codes meaning "free-form message outside the 24-hour window". */
+const OUT_OF_WINDOW_ERROR_CODES = new Set([131047, 131051, 470]);
+
+export function isOutOfWindowError(error: unknown) {
+  const code = (error as { error?: { code?: number } } | null | undefined)?.error?.code;
+  return typeof code === 'number' && OUT_OF_WINDOW_ERROR_CODES.has(code);
+}
+
+/** Body variables {{1}}–{{4}} of the approved `interview_meeting_link` template. */
+export function meetingLinkTemplateParams(input: {
+  candidateName: string;
+  jobTitle: string;
+  companyName: string | null | undefined;
+  meetingUrl: string;
+}) {
+  return [
+    templateParam(input.candidateName, 'there'),
+    templateParam(input.jobTitle, 'the'),
+    invitationCompanyName(input.companyName),
+    templateParam(input.meetingUrl),
+  ];
+}
+
+/** Body variables {{1}}–{{4}} of the approved `interview_confirmation` template. */
+export function confirmationTemplateParams(input: {
+  candidateName: string;
+  scheduledAt: Date;
+  timeZone?: string;
+  meetingUrl?: string | null;
+}) {
+  const { dateLabel, timeLabel } = formatInterviewWhen(input.scheduledAt, input.timeZone);
+  return [
+    templateParam(input.candidateName, 'there'),
+    dateLabel,
+    timeLabel,
+    templateParam(input.meetingUrl),
+  ];
+}
+
+/** Body variables for `interview_reminder_24h` / `_2h` / `_15m`, in each template's own order. */
+export function reminderTemplateParams(
+  kind: ReminderKind,
+  input: {
+    candidateName: string;
+    jobTitle: string;
+    scheduledAt: Date;
+    meetingUrl?: string | null;
+    timeZone?: string;
+  },
+) {
+  const { dateLabel, timeLabel } = formatInterviewWhen(input.scheduledAt, input.timeZone);
+  const name = templateParam(input.candidateName, 'there');
+  const job = templateParam(input.jobTitle, 'your');
+  if (kind === '24h') return [name, job, dateLabel, timeLabel];
+  if (kind === '2h') return [name, job, timeLabel];
+  return [name, job, templateParam(input.meetingUrl)];
+}
+
+export const REMINDER_LOGICAL_TEMPLATE: Record<ReminderKind, WhatsAppTemplateName> = {
+  '24h': 'INTERVIEW_REMINDER_24H',
+  '2h': 'INTERVIEW_REMINDER_2H',
+  '15m': 'INTERVIEW_REMINDER_15M',
+};
+
+export function buildCancellationText(input: {
+  candidateName: string;
+  jobTitle: string;
+  companyName: string | null | undefined;
+  scheduledAt: Date;
+  timeZone?: string;
+}) {
+  const { dateLabel, timeLabel } = formatInterviewWhen(input.scheduledAt, input.timeZone);
+  return [
+    `Hi ${input.candidateName}, your interview for ${input.jobTitle} at ${invitationCompanyName(input.companyName)} scheduled for ${dateLabel}, ${timeLabel} has been cancelled.`,
+    '',
+    'You will be notified if it is rescheduled.',
+  ].join('\n');
+}
+
+/** Body variables {{1}}–{{4}} of the approved `interview_cancelled` template. */
+export function cancellationTemplateParams(input: {
+  candidateName: string;
+  jobTitle: string;
+  companyName: string | null | undefined;
+  scheduledAt: Date;
+  timeZone?: string;
+}) {
+  const { dateLabel, timeLabel } = formatInterviewWhen(input.scheduledAt, input.timeZone);
+  return [
+    templateParam(input.candidateName, 'there'),
+    templateParam(input.jobTitle, 'your'),
+    invitationCompanyName(input.companyName),
+    `${dateLabel}, ${timeLabel}`,
+  ];
+}
+
+/** Body variables {{1}}–{{4}} of the approved `interview_feedback_available` template. */
+export function feedbackTemplateParams(input: {
+  candidateName: string;
+  companyName: string | null | undefined;
+  jobTitle: string;
+  feedbackUrl: string;
+}) {
+  return [
+    templateParam(input.candidateName, 'there'),
+    invitationCompanyName(input.companyName),
+    templateParam(input.jobTitle, 'your'),
+    templateParam(input.feedbackUrl),
+  ];
 }
 
 export function buildInvitationText(input: {
