@@ -1,6 +1,6 @@
 /**
- * WhatsApp 24-hour service window: free-form text inside it, approved templates outside it.
- * No Graph calls — graphPost is stubbed.
+ * System-initiated WhatsApp messages: approved template first, free-form text only as a safety net
+ * (and only when the 24-hour service window can accept it). No Graph calls — graphPost is stubbed.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -9,7 +9,6 @@ import {
   cancellationTemplateParams,
   confirmationTemplateParams,
   feedbackTemplateParams,
-  isOutOfWindowError,
   meetingLinkTemplateParams,
   reminderTemplateParams,
   templateParam,
@@ -18,8 +17,11 @@ import {
 type Row = Record<string, any>;
 
 const WHEN = new Date('2026-12-15T05:30:00.000Z'); // 11:00 am IST
+const HOUR = 3_600_000;
 
-function makeService(opts: { lastInboundAgoMs?: number | null; lookupThrows?: boolean; textErrorCode?: number } = {}) {
+function makeService(
+  opts: { lastInboundAgoMs?: number | null; lookupThrows?: boolean; templateFails?: boolean; textFails?: boolean } = {},
+) {
   const sent: Row[] = [];
   const prisma = {
     whatsAppMessage: {
@@ -42,15 +44,15 @@ function makeService(opts: { lastInboundAgoMs?: number | null; lookupThrows?: bo
   );
   (svc as any).graphPost = async (_path: string, payload: Row) => {
     sent.push(payload);
-    if (payload.type !== 'template' && opts.textErrorCode) {
-      return { ok: false, data: { error: { code: opts.textErrorCode, message: 'outside window' } } };
+    const isTemplate = payload.type === 'template';
+    if ((isTemplate && opts.templateFails) || (!isTemplate && opts.textFails)) {
+      return { ok: false, data: { error: { code: 132001, message: 'rejected' } } };
     }
     return { ok: true, data: { messages: [{ id: `wamid.${sent.length}` }] } };
   };
   return { svc, sent };
 }
 
-const HOUR = 3_600_000;
 const confirmInput = {
   to: '+919800000001',
   candidateName: 'Asha',
@@ -59,28 +61,22 @@ const confirmInput = {
   meetingUrl: 'https://meet.google.com/abc',
 };
 
-describe('24-hour service window', () => {
-  it('window open (candidate wrote 2h ago): free-form text', async () => {
+describe('template first, free-form text as safety net', () => {
+  it('sends the approved template first — even while the 24h window is open', async () => {
     const { svc, sent } = makeService({ lastInboundAgoMs: 2 * HOUR });
     const res = await svc.sendInterviewConfirmation(confirmInput);
     assert.equal(res.ok, true);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].type, 'text');
-  });
-
-  it('window closed (candidate wrote 30h ago): approved template with ordered params', async () => {
-    const { svc, sent } = makeService({ lastInboundAgoMs: 30 * HOUR });
-    const res = await svc.sendInterviewConfirmation(confirmInput);
-    assert.equal(res.ok, true);
-    assert.equal(sent.length, 1, 'no doomed free-form attempt first');
+    assert.equal(sent.length, 1, 'one send, no duplicate text');
     assert.equal(sent[0].type, 'template');
     assert.equal(sent[0].template.name, 'interview_confirmation');
     assert.equal(sent[0].template.language.code, 'en');
-    const params = sent[0].template.components[0].parameters.map((p: Row) => p.text);
-    assert.deepEqual(params, ['Asha', '15 December 2026', '11:00 am', 'https://meet.google.com/abc']);
+    assert.deepEqual(
+      sent[0].template.components[0].parameters.map((p: Row) => p.text),
+      ['Asha', '15 December 2026', '11:00 am', 'https://meet.google.com/abc'],
+    );
   });
 
-  it('candidate never wrote (portal confirm / just invited): template', async () => {
+  it('candidate never wrote and the template works: one template send, no window lookup needed', async () => {
     const { svc, sent } = makeService({ lastInboundAgoMs: null });
     await svc.sendMeetingLink({
       to: '+919800000001',
@@ -98,27 +94,48 @@ describe('24-hour service window', () => {
     );
   });
 
-  it('window just about to close (23h50m) is treated as closed', async () => {
-    const { svc, sent } = makeService({ lastInboundAgoMs: 23 * HOUR + 50 * 60_000 });
-    await svc.sendInterviewConfirmation(confirmInput);
-    assert.equal(sent[0].type, 'template');
-  });
-
-  it('lookup failure: tries text, and Meta 131047 falls back to the template', async () => {
-    const { svc, sent } = makeService({ lookupThrows: true, textErrorCode: 131047 });
+  it('template rejected + window open: falls back to plain text', async () => {
+    const { svc, sent } = makeService({ lastInboundAgoMs: HOUR, templateFails: true });
     const res = await svc.sendInterviewConfirmation(confirmInput);
     assert.equal(res.ok, true);
-    assert.deepEqual(sent.map((p) => p.type), ['text', 'template']);
+    assert.deepEqual(sent.map((p) => p.type), ['template', 'text']);
   });
 
-  it('open window but unrelated failure does not trigger the template', async () => {
-    const { svc, sent } = makeService({ lastInboundAgoMs: HOUR, textErrorCode: 131056 });
+  it('template rejected + window closed: no doomed text attempt, failure is reported', async () => {
+    const { svc, sent } = makeService({ lastInboundAgoMs: 30 * HOUR, templateFails: true });
+    const res = await svc.sendInterviewConfirmation(confirmInput);
+    assert.equal(res.ok, false);
+    assert.deepEqual(sent.map((p) => p.type), ['template']);
+  });
+
+  it('template rejected + candidate never wrote: no text attempt', async () => {
+    const { svc, sent } = makeService({ lastInboundAgoMs: null, templateFails: true });
     const res = await svc.sendInterviewConfirmation(confirmInput);
     assert.equal(res.ok, false);
     assert.equal(sent.length, 1);
   });
 
-  it('reminders: template per kind outside the window, with that template’s own params', async () => {
+  it('window just about to close (23h50m) is treated as closed', async () => {
+    const { svc, sent } = makeService({ lastInboundAgoMs: 23 * HOUR + 50 * 60_000, templateFails: true });
+    await svc.sendInterviewConfirmation(confirmInput);
+    assert.deepEqual(sent.map((p) => p.type), ['template']);
+  });
+
+  it('template rejected + window lookup fails: still tries text once', async () => {
+    const { svc, sent } = makeService({ lookupThrows: true, templateFails: true });
+    const res = await svc.sendInterviewConfirmation(confirmInput);
+    assert.equal(res.ok, true);
+    assert.deepEqual(sent.map((p) => p.type), ['template', 'text']);
+  });
+
+  it('both fail: reports failure and does not retry further', async () => {
+    const { svc, sent } = makeService({ lastInboundAgoMs: HOUR, templateFails: true, textFails: true });
+    const res = await svc.sendInterviewConfirmation(confirmInput);
+    assert.equal(res.ok, false);
+    assert.equal(sent.length, 2);
+  });
+
+  it('reminders: the template for each kind with that template’s own params', async () => {
     const { svc, sent } = makeService({ lastInboundAgoMs: 72 * HOUR });
     const base = {
       to: '+919800000001',
@@ -140,8 +157,8 @@ describe('24-hour service window', () => {
     assert.deepEqual(texts[2], ['Asha', 'Engineer', 'https://meet.google.com/abc']);
   });
 
-  it('15m reminder keeps the Start button while the window is open', async () => {
-    const { svc, sent } = makeService({ lastInboundAgoMs: HOUR });
+  it('15m reminder: template first; the Start button is the safety net inside the window', async () => {
+    const { svc, sent } = makeService({ lastInboundAgoMs: HOUR, templateFails: true });
     await svc.sendReminder({
       to: '+919800000001',
       kind: '15m',
@@ -151,10 +168,10 @@ describe('24-hour service window', () => {
       interviewId: 'I',
       meetingUrl: 'https://meet.google.com/abc',
     });
-    assert.equal(sent[0].type, 'interactive');
+    assert.deepEqual(sent.map((p) => p.type), ['template', 'interactive']);
   });
 
-  it('cancellation and feedback use their templates outside the window', async () => {
+  it('cancellation and feedback use their templates', async () => {
     const { svc, sent } = makeService({ lastInboundAgoMs: null });
     await svc.sendInterviewCancellation({
       to: '+919800000001',
@@ -200,11 +217,5 @@ describe('template parameter safety', () => {
     assert.equal(reminderTemplateParams('24h', { candidateName: 'A', jobTitle: 'J', ...when }).length, 4);
     assert.equal(reminderTemplateParams('2h', { candidateName: 'A', jobTitle: 'J', ...when }).length, 3);
     assert.equal(reminderTemplateParams('15m', { candidateName: 'A', jobTitle: 'J', ...when }).length, 3);
-  });
-
-  it('recognises Meta out-of-window errors only', () => {
-    assert.equal(isOutOfWindowError({ error: { code: 131047 } }), true);
-    assert.equal(isOutOfWindowError({ error: { code: 131056 } }), false);
-    assert.equal(isOutOfWindowError(undefined), false);
   });
 });

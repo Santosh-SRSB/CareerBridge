@@ -92,14 +92,6 @@ export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Margin so a message sent at the edge of the window is not rejected in flight. */
 export const SERVICE_WINDOW_SAFETY_MS = 15 * 60 * 1000;
 
-/** Meta error codes meaning "free-form message outside the 24-hour window". */
-const OUT_OF_WINDOW_ERROR_CODES = new Set([131047, 131051, 470]);
-
-export function isOutOfWindowError(error: unknown) {
-  const code = (error as { error?: { code?: number } } | null | undefined)?.error?.code;
-  return typeof code === 'number' && OUT_OF_WINDOW_ERROR_CODES.has(code);
-}
-
 /** Body variables {{1}}–{{4}} of the approved `interview_meeting_link` template. */
 export function meetingLinkTemplateParams(input: {
   candidateName: string;

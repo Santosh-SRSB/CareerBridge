@@ -13,7 +13,6 @@ import {
   feedbackTemplateParams,
   invitationCompanyName,
   invitationTemplateParams,
-  isOutOfWindowError,
   meetingLinkTemplateParams,
   REMINDER_LOGICAL_TEMPLATE,
   reminderTemplateParams,
@@ -428,20 +427,25 @@ export class WhatsAppService {
   }
 
   /**
-   * Sends the free-form message while the 24-hour window is open and the approved template
-   * otherwise. If Meta still rejects the free-form message as out-of-window, the template is sent.
+   * System-initiated messages go out as the approved template first: it is delivered at any time,
+   * with fixed wording. Only if the template send fails (rejected, paused, rate-limited) is the
+   * free-form message tried as a safety net — and only when WhatsApp can accept it, i.e. the
+   * candidate wrote to us in the last 24 hours (or that could not be determined).
    */
-  private async sendWithTemplateFallback(
+  private async sendWithTemplateFallback<T extends { ok: boolean }>(
     to: string,
-    freeForm: () => Promise<{ ok: boolean; error?: unknown }>,
-    template: () => Promise<{ ok: boolean }>,
-  ) {
+    freeForm: () => Promise<T>,
+    template: () => Promise<T>,
+  ): Promise<T> {
+    const viaTemplate = await template();
+    if (viaTemplate.ok) return viaTemplate;
     const open = await this.hasOpenServiceWindow(to);
-    if (open !== false) {
-      const sent = await freeForm();
-      if (sent.ok || !isOutOfWindowError((sent as { error?: unknown }).error)) return sent;
+    if (open === false) {
+      this.logger.warn('WhatsApp template send failed and the 24-hour window is closed; no free-form fallback');
+      return viaTemplate;
     }
-    return template();
+    const viaText = await freeForm();
+    return viaText.ok ? viaText : viaTemplate;
   }
 
   async sendInterviewConfirmation(input: {
