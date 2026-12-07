@@ -4,8 +4,9 @@
  * NEVER touches a shared database:
  *  - by default it starts a throwaway cluster (initdb into the OS temp dir, random port, trust auth,
  *    listening on 127.0.0.1 only) and deletes it afterwards;
- *  - WA_PG_URL may point at an existing *disposable* database instead; its name must contain "test"
- *    and its host must be local, otherwise the harness refuses to run.
+ *  - WA_PG_URL may point at an existing *disposable* database instead; its host must be local and its
+ *    name must be `wa_idem_test…` (any other local "*test*" database needs the explicit opt-in
+ *    WA_PG_ALLOW_ANY_LOCAL_TEST_DB=1), otherwise the harness refuses to run.
  *
  * The schema is generated from prisma/schema.prisma (`prisma migrate diff`), so it is exactly what the
  * application expects, including the new unique index. Only two things differ from production: the
@@ -57,13 +58,26 @@ function freePort(): Promise<number> {
   });
 }
 
-function assertDisposable(url: string) {
+/** The only database name accepted without an explicit opt-in (CI uses `wa_idem_test`). */
+const DISPOSABLE_DB_NAME = /^wa_idem_test[a-z0-9_]*$/;
+
+/**
+ * Refuses anything that is not clearly disposable. A local port can be a tunnel to a real database
+ * (Cloud SQL proxy), so "local host + the name contains test" is not enough: the name must match
+ * `wa_idem_test…`. A different local *test* database needs the explicit opt-in
+ * WA_PG_ALLOW_ANY_LOCAL_TEST_DB=1 (the host must still be local and the name must contain "test").
+ */
+export function assertDisposable(url: string, env: NodeJS.ProcessEnv = process.env) {
   const parsed = new URL(url);
   const local = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
-  const name = parsed.pathname.replace(/^\//, '');
-  if (!local || !/test/i.test(name)) {
-    throw new Error('WA_PG_URL must be a LOCAL database whose name contains "test"; refusing to run.');
+  const name = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+  if (local) {
+    if (DISPOSABLE_DB_NAME.test(name)) return;
+    if (env.WA_PG_ALLOW_ANY_LOCAL_TEST_DB === '1' && /test/i.test(name)) return;
   }
+  throw new Error(
+    'WA_PG_URL must be a LOCAL database named "wa_idem_test…" (or, with WA_PG_ALLOW_ANY_LOCAL_TEST_DB=1, any local database whose name contains "test"); refusing to run.',
+  );
 }
 
 async function waitForServer(psql: string, port: number) {

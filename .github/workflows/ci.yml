@@ -85,7 +85,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     env:
-      # The harness refuses any database that is not local and named "*test*".
+      # The harness refuses any database that is not local and named "wa_idem_test…".
       WA_PG_URL: postgresql://postgres@127.0.0.1:5432/wa_idem_test
       # A missing/unreachable database must fail the job, never silently skip the tests.
       WA_PG_REQUIRED: '1'

@@ -5,10 +5,12 @@ import {
   Get,
   Headers,
   HttpCode,
+  Logger,
   Post,
   Query,
   Req,
   Res,
+  ServiceUnavailableException,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
@@ -27,10 +29,32 @@ function isReminderKind(kind: string | undefined): kind is ReminderKind {
   return kind === '24h' || kind === '2h' || kind === '15m';
 }
 
+/** How often Cloud Tasks may re-run a task whose send answered `unavailable`. Override: WHATSAPP_TASK_MAX_UNAVAILABLE_RETRIES (align with the queue's max attempts − 1). */
+export const TASK_MAX_UNAVAILABLE_RETRIES = 3;
+
+/**
+ * True while another Cloud Tasks attempt will follow a 503. Needs the `X-CloudTasks-TaskRetryCount`
+ * header (0 on the first attempt): without it nobody retries, so the failure must be recorded now.
+ */
+export function taskRetryPending(retryCountHeader: string | undefined, env: NodeJS.ProcessEnv = process.env) {
+  if (retryCountHeader === undefined || !/^\d+$/.test(retryCountHeader.trim())) return false;
+  const configured = Number.parseInt(env.WHATSAPP_TASK_MAX_UNAVAILABLE_RETRIES ?? '', 10);
+  const max = Number.isFinite(configured) && configured >= 0 ? configured : TASK_MAX_UNAVAILABLE_RETRIES;
+  return Number.parseInt(retryCountHeader.trim(), 10) < max;
+}
+
+/** The send outcome of a task result (invitation: `outcome`; reminder: `sent.outcome`). */
+function sendOutcome(result: unknown): string | undefined {
+  const value = result as { outcome?: string; sent?: { outcome?: string } } | null;
+  return value?.outcome ?? value?.sent?.outcome;
+}
+
 @ApiTags('whatsapp')
 @SkipThrottle()
 @Controller()
 export class WhatsAppController {
+  private readonly logger = new Logger(WhatsAppController.name);
+
   constructor(
     private readonly whatsapp: WhatsAppService,
     private readonly webhook: WhatsAppWebhookService,
@@ -74,27 +98,48 @@ export class WhatsAppController {
     return { status: 'received' };
   }
 
-  /** Cloud Tasks worker entry (optional). Protected by shared secret. */
+  /**
+   * Cloud Tasks worker entry (optional). Protected by shared secret.
+   *
+   * Answers 200 for every outcome EXCEPT `unavailable` (duplicate protection could not be established:
+   * nothing was sent), which answers 503 so Cloud Tasks retries — at most TASK_MAX_UNAVAILABLE_RETRIES
+   * times, counted from the `X-CloudTasks-TaskRetryCount` header. `ambiguous` (Meta may have accepted
+   * the message) is NEVER retried: the 24 h hold stays and the answer is 200. Calls without that header
+   * (manual / non-Cloud-Tasks) are never retried either.
+   */
   @Public()
   @Post('whatsapp/tasks/run')
   @HttpCode(200)
   async runTask(
     @Headers('x-whatsapp-task-secret') secret: string | undefined,
     @Body() body: { type?: string; interviewId?: string; kind?: string },
+    @Headers('x-cloudtasks-taskretrycount') retryCountHeader?: string,
   ) {
     assertTaskSecret(process.env.WHATSAPP_TASK_SECRET, secret, {
       requireConfigured: isTaskSecretRequired(),
       invalidMessage: 'Invalid task secret.',
     });
+    const retryPending = taskRetryPending(retryCountHeader);
     if (body.type === 'interview_invitation' && body.interviewId) {
-      return this.interviewNotify.sendInvitationNow(
+      const result = await this.interviewNotify.sendInvitationNow(
         body.interviewId,
         body.kind === 'reschedule' ? 'reschedule' : 'initial',
+        { retryPending },
       );
+      return this.retryOnlyIfUnavailable(result, retryPending, body.type);
     }
     if (body.type === 'interview_reminder' && body.interviewId && isReminderKind(body.kind)) {
-      return this.webhook.sendReminderNow(body.interviewId, body.kind);
+      const result = await this.webhook.sendReminderNow(body.interviewId, body.kind);
+      return this.retryOnlyIfUnavailable(result, retryPending, body.type);
     }
     return { ok: false, reason: 'unknown_task' };
+  }
+
+  private retryOnlyIfUnavailable<T>(result: T, retryPending: boolean, type: string): T {
+    if (retryPending && sendOutcome(result) === 'unavailable') {
+      this.logger.warn(`WhatsApp task ${type} not sent (duplicate protection unavailable); asking Cloud Tasks to retry`);
+      throw new ServiceUnavailableException('Temporarily unavailable; retry.');
+    }
+    return result;
   }
 }
