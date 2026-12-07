@@ -158,6 +158,67 @@ describe('runTask — interview_invitation outcomes', () => {
   });
 });
 
+describe('runTask — a whole Cloud Tasks delivery sequence (attempt headers 0, 1, 2, …)', () => {
+  /** Replays what Cloud Tasks does: re-deliver after every 5xx with TaskRetryCount+1, stop on 2xx. */
+  async function deliver(h: ReturnType<typeof harness>, maxQueueAttempts = 100) {
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < maxQueueAttempts; attempt += 1) {
+      try {
+        await h.invite(String(attempt));
+        statuses.push(200);
+        break;
+      } catch (err) {
+        assert.ok(err instanceof ServiceUnavailableException);
+        statuses.push(503);
+      }
+    }
+    return statuses;
+  }
+
+  it('persistently unavailable: exactly cap × 503, then ONE 200 that records INVITE_FAILED (terminal state persisted)', async () => {
+    const h = harness(OUTCOMES.unavailable);
+    const statuses = await deliver(h);
+    assert.deepEqual(statuses, [...Array(TASK_MAX_UNAVAILABLE_RETRIES).fill(503), 200]);
+    assert.deepEqual(h.statusUpdates, ['INVITE_FAILED'], 'written once, only at the end');
+    assert.equal(h.counts().invitations, TASK_MAX_UNAVAILABLE_RETRIES + 1);
+  });
+
+  it('transient: unavailable twice, then accepted → INVITE_SENT only, never INVITE_FAILED, link sent once', async () => {
+    const script = [OUTCOMES.unavailable, OUTCOMES.unavailable, OUTCOMES.accepted];
+    const send: Row = new Proxy({}, { get: (_t, key) => script[Math.min(attempts, script.length - 1)][key as string] });
+    let attempts = 0;
+    const h = harness(send);
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      attempts = attempt;
+      try {
+        await h.invite(String(attempt));
+        statuses.push(200);
+        break;
+      } catch {
+        statuses.push(503);
+      }
+    }
+    assert.deepEqual(statuses, [503, 503, 200]);
+    assert.deepEqual(h.statusUpdates, ['INVITE_SENT']);
+    assert.equal(h.counts().meetingLinks, 1);
+  });
+
+  it('ambiguous at any point ends the sequence at once with 200 (no second Meta call is ever asked for)', async () => {
+    const h = harness(OUTCOMES.ambiguous);
+    assert.deepEqual(await deliver(h), [200]);
+    assert.equal(h.counts().invitations, 1);
+    assert.deepEqual(h.statusUpdates, []);
+  });
+
+  it('KNOWN LIMIT (documented, config-dependent): if the queue stops before cap+1 attempts, no terminal state is written', async () => {
+    const h = harness(OUTCOMES.unavailable);
+    const statuses = await deliver(h, TASK_MAX_UNAVAILABLE_RETRIES); // queue max_attempts == cap: last attempt is a 503
+    assert.deepEqual(statuses, Array(TASK_MAX_UNAVAILABLE_RETRIES).fill(503));
+    assert.deepEqual(h.statusUpdates, [], 'queue max_attempts must exceed WHATSAPP_TASK_MAX_UNAVAILABLE_RETRIES');
+  });
+});
+
 describe('runTask — interview_reminder outcomes', () => {
   it('unavailable: 503 while retries remain, 200 once exhausted or without the header', async () => {
     const h = harness(OUTCOMES.unavailable);

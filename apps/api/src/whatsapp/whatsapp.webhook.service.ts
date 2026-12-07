@@ -8,7 +8,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WhatsAppService } from './whatsapp.service';
 import { consentedWhatsAppNumber, isReminderStillValid, phonesMatch } from './interview-lifecycle.util';
-import { formatInterviewWhen, resolveTemplateName } from './whatsapp.templates';
+import { formatInterviewWhen, resolveTemplateName, simulatedButtonPayload } from './whatsapp.templates';
 import {
   FLOW_TOKEN_TTL_MS,
   flowTokenKey,
@@ -70,10 +70,7 @@ export class WhatsAppWebhookService {
     slotIso?: string;
     fromPhone?: string;
   }) {
-    const raw =
-      input.action === 'SLOT' && input.slotIso
-        ? `SLOT:${input.interviewId}:${input.slotIso}`
-        : `${input.action}:${input.interviewId}`;
+    const raw = simulatedButtonPayload(input);
     return this.applyInteractiveAction({
       from: input.fromPhone || 'simulator',
       payload: raw,

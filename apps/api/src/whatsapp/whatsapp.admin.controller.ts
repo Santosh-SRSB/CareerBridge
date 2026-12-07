@@ -10,6 +10,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { WhatsAppService, maskPhone } from './whatsapp.service';
 import { WhatsAppWebhookService } from './whatsapp.webhook.service';
+import { parseInteractivePayload, simulatedButtonPayload } from './whatsapp.templates';
 import { InterviewWhatsAppService } from './interview-whatsapp.service';
 import type { ReminderKind } from './whatsapp.types';
 
@@ -172,6 +173,22 @@ export class WhatsAppAdminController {
   }
 
   /**
+   * simulate-webhook builds an "ACTION:<id>" payload that the real button handler re-parses (trim, split
+   * at the first ":", keyword fallback, lookup by phone when no id). The allow-list must therefore be
+   * checked against the interview THAT parse yields, not against the id as typed. An action that would
+   * have to find its interview by phone is refused while the allow-list is active.
+   */
+  async assertSimulateRecipientAllowed(dto: { action: string; interviewId: string; slotIso?: string }) {
+    if (!(this.config.get<string>('WHATSAPP_TEST_ALLOWED_RECIPIENTS') || '').trim()) return;
+    const parsed = parseInteractivePayload(simulatedButtonPayload(dto));
+    if (parsed.action === 'UNKNOWN') return; // the handler does nothing
+    if (!parsed.interviewId) {
+      throw new ForbiddenException('simulate-webhook needs an explicit interview id while the recipient allow-list is active.');
+    }
+    await this.assertInterviewRecipientAllowed(parsed.interviewId);
+  }
+
+  /**
    * simulate-webhook acts as the candidate (confirm / reschedule / decline any interview, with the
    * ownership check skipped) and can message real candidates, so it is OFF in production unless
    * WHATSAPP_ENABLE_SIMULATE_WEBHOOK=true; once enabled there it is SUPER_ADMIN only. Outside
@@ -288,7 +305,7 @@ export class WhatsAppAdminController {
   @Throttle(SEND_LIMIT)
   async simulate(@Body() dto: SimulateWebhookDto, @CurrentUser() user?: { id: string; role?: string }) {
     this.assertSimulateAllowed(user);
-    await this.assertInterviewRecipientAllowed(dto.interviewId);
+    await this.assertSimulateRecipientAllowed(dto);
     const result = await this.webhook.simulateButton(dto);
     await this.audit(user, 'WHATSAPP_SIMULATE_WEBHOOK', dto.interviewId, { action: dto.action });
     return result;

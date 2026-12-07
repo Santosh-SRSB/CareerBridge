@@ -41,6 +41,24 @@ describe('pg harness — assertDisposable', () => {
     }
   });
 
+  it('refuses query parameters that can redirect the connection away from the checked host', () => {
+    for (const query of [
+      '?host=/cloudsql/proj:asia-south1:dev-db',
+      '?HOST=db.example.com',
+      '?hostaddr=34.93.1.2',
+      '?socket=/tmp/.s.PGSQL.5432',
+      '?service=prod',
+      '?port=5433',
+      '?sslmode=disable&host=10.0.0.5',
+    ]) {
+      assert.throws(() => assertDisposable(`${url('127.0.0.1', 'wa_idem_test')}${query}`, {}), /refusing to run/, query);
+      assert.throws(() => assertDisposable(`${url('127.0.0.1', 'careerbridge_test')}${query}`, OPT_IN), /refusing to run/, `${query} + opt-in`);
+    }
+    for (const query of ['?connect_timeout=5', '?connection_limit=5&pool_timeout=10', '?schema=public&sslmode=disable']) {
+      assert.doesNotThrow(() => assertDisposable(`${url('127.0.0.1', 'wa_idem_test')}${query}`, {}), query);
+    }
+  });
+
   it('is not fooled by look-alike names or encodings', () => {
     for (const db of ['wa_idem_testing-prod', 'wa_idem_test;drop', 'xwa_idem_test', 'wa_idem_test%2Fprod', 'prod%5Fwa_idem_test']) {
       assert.throws(() => assertDisposable(url('127.0.0.1', db), {}), /refusing to run/, db);

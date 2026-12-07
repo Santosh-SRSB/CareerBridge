@@ -58,6 +58,8 @@ function freePort(): Promise<number> {
   });
 }
 
+const BENIGN_URL_PARAMS = new Set(['connect_timeout', 'pool_timeout', 'connection_limit', 'schema', 'sslmode']);
+
 /** The only database name accepted without an explicit opt-in (CI uses `wa_idem_test`). */
 const DISPOSABLE_DB_NAME = /^wa_idem_test[a-z0-9_]*$/;
 
@@ -71,7 +73,10 @@ export function assertDisposable(url: string, env: NodeJS.ProcessEnv = process.e
   const parsed = new URL(url);
   const local = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname);
   const name = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
-  if (local) {
+  // Prisma/libpq let query parameters override the URL's host (`?host=/cloudsql/…`, `?socket=…`): only
+  // plain tuning parameters are accepted, so the host that was checked is the host that is used.
+  const unsafeParam = [...parsed.searchParams.keys()].some((key) => !BENIGN_URL_PARAMS.has(key.toLowerCase()));
+  if (local && !unsafeParam) {
     if (DISPOSABLE_DB_NAME.test(name)) return;
     if (env.WA_PG_ALLOW_ANY_LOCAL_TEST_DB === '1' && /test/i.test(name)) return;
   }
