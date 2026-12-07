@@ -1665,24 +1665,22 @@ export class EmployersService {
     let whatsappSent = false;
     const waTo = consentedWhatsAppNumber(candidate);
     if (waTo) {
-      const first = (candidate.firstName || '').trim() || 'there';
-      const body = [
-        `Hi ${first},`,
-        '',
-        `${vars.company} invited you to apply for ${vars.jobTitle} on SRSB CareerBridge.`,
-        '',
-        'Open the app to view the job and apply if interested.',
-      ].join('\n');
+      // `whatsappSent` is true only when Meta confirmed it accepted the message; a refusal, an
+      // unconfirmed/duplicate send or an error leaves it false. The in-app notification (above) and
+      // any email are independent of this and always go out.
       try {
-        await this.whatsapp.sendText({
+        const sent = await this.whatsapp.sendJobInvite({
           to: waTo,
-          body,
+          candidateName: (candidate.firstName || '').trim() || 'there',
+          companyName: vars.company,
+          jobTitle: vars.jobTitle,
           candidateId: candidate.id,
-          messageType: 'job_invite',
         });
-        whatsappSent = true;
-      } catch {
-        // In-app invite still counts; WhatsApp is best-effort.
+        whatsappSent = sent.ok === true;
+      } catch (err) {
+        this.logger.warn(
+          `Job-invite WhatsApp failed for candidate ${candidate.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
 
@@ -2343,9 +2341,19 @@ export class EmployersService {
             reason: cancelReason,
           }),
         );
+        let whatsappCancel: 'SENT' | 'FAILED' | 'SKIPPED_NO_OPT_IN' | 'SKIPPED_BY_EMPLOYER' = 'SKIPPED_BY_EMPLOYER';
+        if (prefs.whatsapp) {
+          whatsappCancel = consentedWhatsAppNumber(updated.application.candidate) ? 'FAILED' : 'SKIPPED_NO_OPT_IN';
+          if (whatsappCancel === 'FAILED') {
+            const sent = await this.interviewWhatsApp
+              .sendCancellationNow(updated.id)
+              .catch(() => ({ ok: false as const, reason: 'error' }));
+            whatsappCancel = sent.ok ? 'SENT' : 'FAILED';
+          }
+        }
         return {
           ...this.toInterview(updated),
-          delivery: { inApp: inAppCancel, email: emailCancel, whatsapp: 'NOT_SUPPORTED' as const },
+          delivery: { inApp: inAppCancel, email: emailCancel, whatsapp: whatsappCancel },
         };
       }
 
@@ -2497,12 +2505,14 @@ export class EmployersService {
       whatsapp = 'SKIPPED_NO_OPT_IN';
       if (phone) {
         const sent = await this.whatsapp
-          .sendText({
+          .sendFeedbackRequest({
             to: phone,
             candidateId: candidate.id,
             interviewId: interview.id,
-            messageType: 'interview_feedback_request',
-            body: `Hi ${firstName}, ${company} would like your feedback on the ${jobTitle} interview.\n\nShare feedback: ${feedbackUrl}`,
+            candidateName: firstName,
+            companyName: company,
+            jobTitle,
+            feedbackUrl,
           })
           .catch(() => ({ ok: false as const }));
         whatsapp = sent.ok ? 'SENT' : 'FAILED';
