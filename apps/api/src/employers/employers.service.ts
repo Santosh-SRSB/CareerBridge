@@ -1665,24 +1665,22 @@ export class EmployersService {
     let whatsappSent = false;
     const waTo = consentedWhatsAppNumber(candidate);
     if (waTo) {
-      const first = (candidate.firstName || '').trim() || 'there';
-      const body = [
-        `Hi ${first},`,
-        '',
-        `${vars.company} invited you to apply for ${vars.jobTitle} on SRSB CareerBridge.`,
-        '',
-        'Open the app to view the job and apply if interested.',
-      ].join('\n');
+      // `whatsappSent` is true only when Meta confirmed it accepted the message; a refusal, an
+      // unconfirmed/duplicate send or an error leaves it false. The in-app notification (above) and
+      // any email are independent of this and always go out.
       try {
-        await this.whatsapp.sendText({
+        const sent = await this.whatsapp.sendJobInvite({
           to: waTo,
-          body,
+          candidateName: (candidate.firstName || '').trim() || 'there',
+          companyName: vars.company,
+          jobTitle: vars.jobTitle,
           candidateId: candidate.id,
-          messageType: 'job_invite',
         });
-        whatsappSent = true;
-      } catch {
-        // In-app invite still counts; WhatsApp is best-effort.
+        whatsappSent = sent.ok === true;
+      } catch (err) {
+        this.logger.warn(
+          `Job-invite WhatsApp failed for candidate ${candidate.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
 

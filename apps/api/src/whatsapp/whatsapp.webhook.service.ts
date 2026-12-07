@@ -497,6 +497,10 @@ export class WhatsAppWebhookService {
     // WhatsApp Flow first (stays inside WhatsApp); the website link and its template remain the fallback.
     const flow = await this.sendRescheduleFlow(interview, phone);
     if (flow?.ok) return { ok: true, status: interview.status, interviewId, changed, link: 'flow_sent' };
+    // An unconfirmed Flow may already be on the candidate's phone — do not follow it with the link too.
+    if (flow && (flow.outcome === 'ambiguous' || flow.outcome === 'duplicate')) {
+      return { ok: true, status: interview.status, interviewId, changed, link: 'flow_unconfirmed' };
+    }
 
     const sent = await this.whatsapp.sendRescheduleRequestLink({
       to: phone,

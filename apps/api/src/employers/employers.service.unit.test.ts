@@ -219,6 +219,8 @@ type Opts = {
   smtp?: boolean;
   storage?: boolean;
   sendTextResult?: { ok: boolean };
+  jobInviteResult?: { ok: boolean };
+  jobInviteThrows?: boolean;
   /** Runs before company.create's unique check, to simulate a concurrent registration winning the race. */
   beforeCompanyCreate?: (db: Db) => void;
   pii?: PiiCryptoService;
@@ -265,6 +267,7 @@ function harness(opts: Opts = {}) {
     rescheduleEmails: [] as Row[],
     confirmNow: [] as string[],
     cancelNow: [] as string[],
+    jobInvites: [] as Row[],
     sendText: [] as Row[],
     notifications: [] as Row[],
     emails: 0,
@@ -514,6 +517,11 @@ function harness(opts: Opts = {}) {
     sendFeedbackRequest: async (input: Row) => {
       calls.sendText.push(input);
       return opts.sendTextResult ?? { ok: false };
+    },
+    sendJobInvite: async (input: Row) => {
+      calls.jobInvites.push(input);
+      if (opts.jobInviteThrows) throw new Error('boom');
+      return opts.jobInviteResult ?? { ok: true };
     },
   };
   const whatsappWebhook = { resolveNotifyPhone: (c: Row) => consentedWhatsAppNumber(c) };
@@ -2027,6 +2035,33 @@ describe('employer job invite notification', () => {
     assert.equal(notice?.link, '/jobs/JA3');
     assert.match(String(notice?.body), /Acme Pvt Ltd/);
     assert.match(String(notice?.body), /Job A3/);
+  });
+
+  it('whatsappSent is true only when Meta accepted the message; the in-app invite is created either way', async () => {
+    const ok = harness({ jobInviteResult: { ok: true } });
+    const sent: any = await ok.svc.inviteCandidateToJob('uA', CAND, 'JA3');
+    assert.equal(sent.whatsappSent, true);
+    assert.equal(ok.calls.jobInvites[0]?.companyName, 'Acme Pvt Ltd');
+    assert.equal(ok.calls.jobInvites[0]?.jobTitle, 'Job A3');
+    assert.equal(ok.calls.jobInvites[0]?.candidateName.length > 0, true);
+
+    const refused = harness({ jobInviteResult: { ok: false } });
+    const notSent: any = await refused.svc.inviteCandidateToJob('uA', CAND, 'JA3');
+    assert.equal(notSent.whatsappSent, false, 'a refused/unconfirmed send must not be reported as sent');
+    assert.equal(refused.calls.notifications.at(-1)?.type, 'JOB_INVITE', 'in-app invite still created');
+
+    const throws = harness({ jobInviteThrows: true });
+    const errored: any = await throws.svc.inviteCandidateToJob('uA', CAND, 'JA3');
+    assert.equal(errored.ok, true);
+    assert.equal(errored.whatsappSent, false);
+    assert.equal(throws.calls.notifications.at(-1)?.type, 'JOB_INVITE');
+  });
+
+  it('does not message a candidate who has not opted in to WhatsApp', async () => {
+    const h = harness();
+    const res: any = await h.svc.inviteCandidateToJob('uA', CAND_OTHER, 'JA2');
+    assert.equal(res.whatsappSent, false);
+    assert.equal(h.calls.jobInvites.length, 0);
   });
 
   it('does not send a second invite for the same candidate and job', async () => {

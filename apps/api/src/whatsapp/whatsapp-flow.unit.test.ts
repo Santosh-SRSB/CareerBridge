@@ -445,13 +445,21 @@ describe('Interview invitation carries the job employer’s company as {{5}}', (
   const AT = new Date('2026-10-10T11:30:00.000Z');
   let sent: Row[];
   let failTemplates: boolean;
+  let windowOpen: boolean;
 
   function waService(config: Record<string, string> = { WHATSAPP_USE_TEMPLATES: 'true' }) {
-    const wa = new WhatsAppService({ get: (k: string, d?: string) => config[k] ?? d } as any, {} as any);
+    const recentInbound = () => {
+      const at = new Date(Date.now() - 60 * 60 * 1000);
+      return { sentAt: at, createdAt: at };
+    };
+    const prisma = { whatsAppMessage: { findFirst: async () => (windowOpen ? recentInbound() : null) } };
+    const wa = new WhatsAppService({ get: (k: string, d?: string) => config[k] ?? d } as any, prisma as any);
     (wa as any).sendAndPersist = async (input: Row) => {
       sent.push(input);
-      if (failTemplates && input.payload.type === 'template') return { ok: false, messageId: null, error: { error: { code: 132000 } } };
-      return { ok: true, messageId: `wamid.inv.${sent.length}`, recordId: `r${sent.length}` };
+      if (failTemplates && input.payload.type === 'template') {
+        return { ok: false, messageId: null, outcome: 'rejected', error: { error: { code: 132000 } } };
+      }
+      return { ok: true, messageId: `wamid.inv.${sent.length}`, recordId: `r${sent.length}`, outcome: 'accepted' };
     };
     return wa;
   }
@@ -491,6 +499,7 @@ describe('Interview invitation carries the job employer’s company as {{5}}', (
   beforeEach(() => {
     sent = [];
     failTemplates = false;
+    windowOpen = false;
   });
 
   it('sends the approved interview_invitation template with five body variables in order', async () => {
@@ -515,8 +524,9 @@ describe('Interview invitation carries the job employer’s company as {{5}}', (
     assert.deepEqual(bodyTexts(msg), ['Harsh', 'Backend Developer', '10 October 2026', '5:00 pm', 'SRSB Workforce Solutions']);
   });
 
-  it('keeps the Confirm Interview / Choose Another Time buttons when the template send fails', async () => {
+  it('keeps the Confirm Interview / Choose Another Time buttons when the template is refused and the window is confirmed open', async () => {
     failTemplates = true;
+    windowOpen = true;
     await waService().sendInterviewInvitation({
       to: PHONE,
       candidateName: 'Harsh',
@@ -538,6 +548,23 @@ describe('Interview invitation carries the job employer’s company as {{5}}', (
       ],
     );
     assert.match(fallback.body.text, /for Backend Developer from SRSB Workforce Solutions\./);
+  });
+
+  it('does NOT send the button message when the template is refused and the window is closed or unknown', async () => {
+    failTemplates = true;
+    windowOpen = false;
+    const res = await waService().sendInterviewInvitation({
+      to: PHONE,
+      candidateName: 'Harsh',
+      jobTitle: 'Backend Developer',
+      companyName: 'SRSB Workforce Solutions',
+      scheduledAt: AT,
+      durationMin: 20,
+      interviewId: IV,
+      timeZone: 'Asia/Kolkata',
+    });
+    assert.equal(res.ok, false);
+    assert.equal(sent.length, 1, 'only the template attempt');
   });
 
   it('sendInvitationNow resolves each interview’s own job employer in the same query', async () => {

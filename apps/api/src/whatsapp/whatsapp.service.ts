@@ -11,8 +11,11 @@ import {
   confirmationTemplateParams,
   confirmPayload,
   feedbackTemplateParams,
+  buildJobInviteText,
   invitationCompanyName,
   invitationTemplateParams,
+  isTemplateRejection,
+  jobInviteTemplateParams,
   meetingLinkTemplateParams,
   REMINDER_LOGICAL_TEMPLATE,
   reminderTemplateParams,
@@ -43,6 +46,14 @@ import { RESCHEDULE_FLOW_CTA, RESCHEDULE_FLOW_SCREEN } from './whatsapp-flow.uti
 function payloadForStorage(payload: Record<string, unknown>) {
   return JSON.stringify(payload, (key, value) => (key === 'flow_token' ? '[redacted]' : value));
 }
+
+/** Meta normally answers in well under a second; a hung socket must not block a worker forever. */
+const GRAPH_TIMEOUT_MS = 15_000;
+/** Identical outbound messages to the same number inside this window are sent once. */
+const DEDUPE_WINDOW_MS = 30 * 60 * 1000;
+
+/** How a send ended. Only 'rejected' (a definite refusal) is safe to answer with a different message. */
+type SendOutcome = 'accepted' | 'rejected' | 'ambiguous' | 'duplicate';
 
 function digitsOnly(phone: string) {
   return phone.replace(/\D/g, '');
@@ -311,7 +322,9 @@ export class WhatsAppService {
       interviewId: input.interviewId,
       messageType,
     });
-    if (interactive.ok) return interactive;
+    // Interactive link failed: the template is the fallback — but never after an unconfirmed or
+    // duplicate send, which may already have reached the candidate.
+    if (interactive.ok || interactive.outcome === 'ambiguous' || interactive.outcome === 'duplicate') return interactive;
     return this.sendTemplate({
       to: input.to,
       logicalTemplate: 'INTERVIEW_RESCHEDULE',
@@ -381,28 +394,31 @@ export class WhatsAppService {
     preferTemplate?: boolean;
   }) {
     const text = buildInvitationText(input);
-    if (input.preferTemplate || this.config.get('WHATSAPP_USE_TEMPLATES') === 'true') {
-      const sent = await this.sendTemplate({
+    const interactive = () =>
+      this.sendInteractiveButtons({
         to: input.to,
-        logicalTemplate: 'INTERVIEW_INVITATION',
-        bodyParams: invitationTemplateParams(input),
+        body: text,
         candidateId: input.candidateId,
         interviewId: input.interviewId,
         messageType: 'interview_invitation',
+        buttons: [
+          { id: confirmPayload(input.interviewId), title: 'Confirm Interview' },
+          { id: reschedulePayload(input.interviewId), title: 'Choose Another Time' },
+        ],
       });
-      if (sent.ok) return sent;
+    if (input.preferTemplate || this.config.get('WHATSAPP_USE_TEMPLATES') === 'true') {
+      return this.sendWithTemplateFallback(input.to, interactive, () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: 'INTERVIEW_INVITATION',
+          bodyParams: invitationTemplateParams(input),
+          candidateId: input.candidateId,
+          interviewId: input.interviewId,
+          messageType: 'interview_invitation',
+        }),
+      );
     }
-    return this.sendInteractiveButtons({
-      to: input.to,
-      body: text,
-      candidateId: input.candidateId,
-      interviewId: input.interviewId,
-      messageType: 'interview_invitation',
-      buttons: [
-        { id: confirmPayload(input.interviewId), title: 'Confirm Interview' },
-        { id: reschedulePayload(input.interviewId), title: 'Choose Another Time' },
-      ],
-    });
+    return interactive();
   }
 
   /**
@@ -428,20 +444,31 @@ export class WhatsAppService {
 
   /**
    * System-initiated messages go out as the approved template first: it is delivered at any time,
-   * with fixed wording. Only if the template send fails (rejected, paused, rate-limited) is the
-   * free-form message tried as a safety net — and only when WhatsApp can accept it, i.e. the
-   * candidate wrote to us in the last 24 hours (or that could not be determined).
+   * with fixed wording. The free-form message is a safety net used ONLY when all of these hold:
+   *  1. Meta definitively refused the template (not approved / paused / disabled / bad parameters) —
+   *     so nothing was sent and the fallback cannot duplicate it;
+   *  2. the 24-hour window is positively confirmed open (candidate wrote within the last 24h).
+   * Rate limits, outages, timeouts, 5xx, an unknown window and duplicates never trigger a fallback.
    */
-  private async sendWithTemplateFallback<T extends { ok: boolean }>(
+  private async sendWithTemplateFallback<T extends { ok: boolean; outcome?: SendOutcome; error?: unknown }>(
     to: string,
     freeForm: () => Promise<T>,
     template: () => Promise<T>,
   ): Promise<T> {
     const viaTemplate = await template();
     if (viaTemplate.ok) return viaTemplate;
+
+    if (viaTemplate.outcome !== 'rejected' || !isTemplateRejection(viaTemplate.error)) {
+      this.logger.warn(
+        `WhatsApp template send not delivered (outcome=${viaTemplate.outcome ?? 'unknown'}); no free-form fallback`,
+      );
+      return viaTemplate;
+    }
     const open = await this.hasOpenServiceWindow(to);
-    if (open === false) {
-      this.logger.warn('WhatsApp template send failed and the 24-hour window is closed; no free-form fallback');
+    if (open !== true) {
+      this.logger.warn(
+        `WhatsApp template refused and the 24-hour window is ${open === false ? 'closed' : 'unknown'}; no free-form fallback`,
+      );
       return viaTemplate;
     }
     const viaText = await freeForm();
@@ -541,6 +568,35 @@ export class WhatsAppService {
           bodyParams: cancellationTemplateParams(input),
           candidateId: input.candidateId,
           interviewId: input.interviewId,
+          messageType,
+        }),
+    );
+  }
+
+  /** Employer invited a candidate to apply for a job. Template first, text only as the guarded fallback. */
+  async sendJobInvite(input: {
+    to: string;
+    candidateName: string;
+    companyName: string | null | undefined;
+    jobTitle: string;
+    candidateId?: string;
+  }) {
+    const messageType = 'job_invite';
+    return this.sendWithTemplateFallback(
+      input.to,
+      () =>
+        this.sendText({
+          to: input.to,
+          body: buildJobInviteText(input),
+          candidateId: input.candidateId,
+          messageType,
+        }),
+      () =>
+        this.sendTemplate({
+          to: input.to,
+          logicalTemplate: 'JOB_INVITE',
+          bodyParams: jobInviteTemplateParams(input),
+          candidateId: input.candidateId,
           messageType,
         }),
     );
@@ -695,7 +751,42 @@ export class WhatsAppService {
       });
       this.logger.warn(`WhatsApp ${input.messageType} not sent: recipient is the business sender number`);
       this.events.push({ kind: 'MESSAGE_FAILED', summary: `Refused ${input.messageType}: recipient is the business number`, detail: error });
-      return { ok: false as const, messageId: null, recordId: rejected.id, error };
+      return {
+        ok: false as const,
+        messageId: null,
+        recordId: rejected.id,
+        error,
+        outcome: 'rejected' as SendOutcome,
+      };
+    }
+
+    const payloadJson = payloadForStorage(input.payload);
+
+    // Idempotency: a retried task, a double click or a lost response must not message the candidate twice.
+    if (interviewFk || input.messageType === 'job_invite') {
+      const earlier = await this.findRecentDuplicate({
+        to: input.to,
+        interviewId: interviewFk,
+        messageType: input.messageType,
+        payloadJson,
+      });
+      if (earlier) {
+        this.logger.warn(
+          `WhatsApp ${input.messageType} suppressed: identical message already ${earlier.status} (record ${earlier.id})`,
+        );
+        this.events.push({
+          kind: 'INFO',
+          summary: `Suppressed duplicate ${input.messageType} to ${input.to}`,
+          detail: { recordId: earlier.id, status: earlier.status },
+        });
+        return {
+          // Only a message Meta confirmed counts as delivered-to-Meta; an unconfirmed (QUEUED) one does not.
+          ok: earlier.status !== 'QUEUED',
+          messageId: earlier.whatsappMessageId ?? null,
+          recordId: earlier.id,
+          outcome: 'duplicate' as SendOutcome,
+        };
+      }
     }
 
     const record = await this.prisma.whatsAppMessage.create({
@@ -708,7 +799,7 @@ export class WhatsAppService {
         templateName: input.templateName,
         direction: 'OUTBOUND',
         status: 'QUEUED',
-        payloadJson: payloadForStorage(input.payload),
+        payloadJson,
       },
     });
 
@@ -718,16 +809,28 @@ export class WhatsAppService {
     );
 
     if (!result.ok) {
+      const ambiguous = Boolean((result as { ambiguous?: boolean }).ambiguous);
       await this.prisma.whatsAppMessage.update({
         where: { id: record.id },
-        data: { status: 'FAILED', errorJson: JSON.stringify(result.data) },
+        data: {
+          // Ambiguous = Meta may have accepted it. Leave it QUEUED (not FAILED) so a retry within the
+          // de-duplication window does not send it again; a definite rejection is FAILED and retryable.
+          status: ambiguous ? 'QUEUED' : 'FAILED',
+          errorJson: JSON.stringify(ambiguous ? { ambiguous: true, ...result.data } : result.data),
+        },
       });
       this.events.push({
         kind: 'MESSAGE_FAILED',
-        summary: `Failed to send ${input.messageType} to ${input.to}`,
+        summary: `${ambiguous ? 'Unconfirmed' : 'Failed'} ${input.messageType} to ${input.to}`,
         detail: result.data,
       });
-      return { ok: false as const, messageId: null, recordId: record.id, error: result.data };
+      return {
+        ok: false as const,
+        messageId: null,
+        recordId: record.id,
+        error: result.data,
+        outcome: (ambiguous ? 'ambiguous' : 'rejected') as SendOutcome,
+      };
     }
 
     const wamid =
@@ -745,7 +848,40 @@ export class WhatsAppService {
       summary: `Sent ${input.messageType} to ${input.to}`,
       detail: { wamid, recordId: record.id, interviewId: input.interviewId },
     });
-    return { ok: true as const, messageId: wamid, recordId: record.id, data: result.data };
+    return {
+      ok: true as const,
+      messageId: wamid,
+      recordId: record.id,
+      data: result.data,
+      outcome: 'accepted' as SendOutcome,
+    };
+  }
+
+  /** An identical, not-failed outbound message to the same number in the last 30 minutes. */
+  private async findRecentDuplicate(input: {
+    to: string;
+    interviewId: string | null;
+    messageType: string;
+    payloadJson: string;
+  }) {
+    try {
+      return await this.prisma.whatsAppMessage.findFirst({
+        where: {
+          direction: 'OUTBOUND',
+          toPhone: input.to,
+          messageType: input.messageType,
+          payloadJson: input.payloadJson,
+          status: { not: 'FAILED' },
+          createdAt: { gte: new Date(Date.now() - DEDUPE_WINDOW_MS) },
+          ...(input.interviewId ? { interviewId: input.interviewId } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, whatsappMessageId: true },
+      });
+    } catch (err) {
+      this.logger.warn(`Duplicate lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
   }
 
   private async graphGet(path: string) {
@@ -756,7 +892,16 @@ export class WhatsAppService {
     return this.graphRequest('POST', path, body);
   }
 
-  private async graphRequest(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) {
+  /**
+   * `ambiguous` = we do not know whether Meta processed the request (timeout, network drop, 5xx):
+   * the message may have been accepted even though we never saw the response. Callers must not
+   * resend it on another path.
+   */
+  private async graphRequest(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; data: Record<string, unknown>; status?: number; ambiguous?: boolean }> {
     const token = this.config.get<string>('WHATSAPP_ACCESS_TOKEN', '');
     const version = this.config.get<string>('WHATSAPP_API_VERSION', 'v21.0');
     if (!token) {
@@ -771,17 +916,19 @@ export class WhatsAppService {
           ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
       });
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) {
         this.logger.error(`WhatsApp Graph ${method} ${path} failed: ${JSON.stringify(data)}`);
-        return { ok: false, data };
+        return { ok: false, data, status: response.status, ambiguous: response.status >= 500 };
       }
-      return { ok: true, data };
+      return { ok: true, data, status: response.status };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Network error';
       this.logger.error(`WhatsApp Graph request error: ${message}`);
-      return { ok: false, data: { error: { message } } };
+      // The request may have reached Meta before the connection dropped / timed out.
+      return { ok: false, data: { error: { message } }, ambiguous: true };
     }
   }
 }
