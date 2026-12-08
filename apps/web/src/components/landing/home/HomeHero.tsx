@@ -31,7 +31,7 @@ export function HomeHero() {
           <Link href="/register?role=candidate" className="hl-btn hl-btn--primary hl-btn--lg">
             Create Free Profile
           </Link>
-          <Link href="/jobs" className="hl-btn hl-btn--ghost hl-btn--lg hl-btn--on-white">
+          <Link href="/register?role=candidate" className="hl-btn hl-btn--ghost hl-btn--lg hl-btn--on-white">
             Find Jobs
           </Link>
           <HeroRatingLink />
