@@ -251,12 +251,12 @@ describe('WhatsApp campaigns (PostgreSQL integration, mocked Meta)', { skip: !DB
     await assert.rejects(() => s.campaigns.detail(OTHER_ADMIN, id), (err: any) => err.getStatus?.() === 403);
     assert.ok(await s.campaigns.detail(SUPER, id));
 
-    const first = await s.campaigns.confirm(ADMIN, id, { name: 'Idempotent', idempotencyKey: 'same-key-12345', consentAttested: true });
+    const first = await s.campaigns.confirm(ADMIN, id, { name: 'Idempotent', idempotencyKey: 'confirm-idem-repeat', consentAttested: true });
     assert.equal(first.campaign.status, 'QUEUED');
-    const replay = await s.campaigns.confirm(ADMIN, id, { name: 'Idempotent', idempotencyKey: 'same-key-12345', consentAttested: true });
+    const replay = await s.campaigns.confirm(ADMIN, id, { name: 'Idempotent', idempotencyKey: 'confirm-idem-repeat', consentAttested: true });
     assert.equal(replay.idempotentReplay, true);
     await assert.rejects(
-      () => s.campaigns.confirm(ADMIN, id, { name: 'Idempotent', idempotencyKey: 'another-key-999', consentAttested: true }),
+      () => s.campaigns.confirm(ADMIN, id, { name: 'Idempotent', idempotencyKey: 'confirm-idem-other', consentAttested: true }),
       (err: any) => err.getStatus?.() === 409,
     );
     const queuedTasks = s.enqueued.filter((e) => e.payload.campaignId === id);
