@@ -39,6 +39,25 @@ export class CampaignConsentService {
     return Boolean(row);
   }
 
+  /**
+   * Send-time consent gate. Suppression always blocks. When the row was confirmed on platform
+   * opt-in, the candidate must still have whatsappOptIn for that number.
+   */
+  async isBlockedAtSendTime(phoneE164: string, consentBasis: string | null | undefined): Promise<boolean> {
+    if (await this.isSuppressed(phoneE164)) return true;
+    if (consentBasis !== 'PLATFORM_OPT_IN') return false;
+    const variants = phoneLookupVariants(phoneE164);
+    const candidate = await this.prisma.candidate.findFirst({
+      where: { OR: [{ whatsappNumber: { in: variants } }, { user: { phone: { in: variants } } }] },
+      select: { whatsappOptIn: true, whatsappNumber: true },
+    });
+    if (!candidate?.whatsappOptIn) return true;
+    // Opt-in must still be tied to this number (not a different WhatsApp number on the same account).
+    if (!candidate.whatsappNumber) return true;
+    const parsed = normalizePhone(candidate.whatsappNumber);
+    return !(parsed.ok && parsed.e164 === phoneE164);
+  }
+
   /** Consent data for a set of E.164 numbers, fetched in bulk (a few queries per 500 numbers, not per row). */
   async buildLookups(phones: string[], defaultCountry = 'IN'): Promise<ConsentLookups> {
     const suppressed = new Set<string>();

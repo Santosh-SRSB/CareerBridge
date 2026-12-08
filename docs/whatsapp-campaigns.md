@@ -39,7 +39,7 @@ confirmation and again inside the worker before each send.
 
 ## Deployment
 
-1. **Migration** (additive only; new tables): `apps/api/prisma/migrations/20261207120000_whatsapp_campaigns`.
+1. **Migration** (additive only; new tables): `apps/api/prisma/migrations/20261208130000_whatsapp_campaigns`.
    Apply with the normal pipeline (`prisma migrate deploy`). Rollback SQL is in the migration header.
    Before the migration exists, the webhook keeps working (a missing-table error is logged and skipped).
 2. **Environment** (see `.env.example`, "WhatsApp bulk campaigns"). All have defaults. Existing WhatsApp

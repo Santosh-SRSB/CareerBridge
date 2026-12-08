@@ -2922,4 +2922,6 @@ export async function removeCampaignSuppression(id: string) {
 }
 
 export async function createCampaignTemplate(payload: { name: string; language: string; category?: string }) {
-  return request<CampaignTemplate>(`${CAMPAIGNS}
+  return request<CampaignTemplate>(`${CAMPAIGNS}/templates`, { method: 'POST', body: JSON.stringify(payload) });
+}
+

@@ -18,7 +18,7 @@
 --   DROP TABLE IF EXISTS "whatsapp_campaigns";
 --   DROP TABLE IF EXISTS "whatsapp_campaign_templates";
 --   DROP TABLE IF EXISTS "whatsapp_suppressions";
---   DELETE FROM "_prisma_migrations" WHERE migration_name = '20261207120000_whatsapp_campaigns';
+--   DELETE FROM "_prisma_migrations" WHERE migration_name = '20261208130000_whatsapp_campaigns';
 
 CREATE TABLE IF NOT EXISTS "whatsapp_campaign_templates" (
   "id" TEXT NOT NULL,

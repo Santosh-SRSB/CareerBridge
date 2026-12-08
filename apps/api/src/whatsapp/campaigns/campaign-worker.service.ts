@@ -26,6 +26,7 @@ type ClaimedRecipient = {
   phoneE164: string;
   templateParams: unknown;
   attemptCount: number;
+  consentBasis: string | null;
 };
 
 type LeasedCampaign = {
@@ -335,7 +336,8 @@ export class CampaignWorkerService implements OnModuleInit, OnModuleDestroy {
       UPDATE whatsapp_campaign_recipients r
       SET submission_status = 'PROCESSING', lease_expires_at = ${leaseUntil}, api_call_started_at = NULL, updated_at = (NOW() AT TIME ZONE 'UTC')
       FROM picked WHERE r.id = picked.id
-      RETURNING r.id, r.phone_e164 AS "phoneE164", r.template_params AS "templateParams", r.attempt_count AS "attemptCount"
+      RETURNING r.id, r.phone_e164 AS "phoneE164", r.template_params AS "templateParams",
+                r.attempt_count AS "attemptCount", r.consent_basis AS "consentBasis"
     `;
   }
 
@@ -366,17 +368,33 @@ export class CampaignWorkerService implements OnModuleInit, OnModuleDestroy {
       return { kind: 'PERMANENT', code: 'PARAM_MISMATCH', message: 'Parameter mismatch', raw: null };
     }
 
-    // Re-check opt-out after confirm: a STOP while the campaign is queued/paused must still block the send.
-    if (await this.consent.isSuppressed(row.phoneE164)) {
+    // Cancel/pause can land after claim; never call Meta once the campaign is no longer runnable.
+    const live = await this.prisma.whatsAppCampaign.findUnique({ where: { id: campaign.id }, select: { status: true } });
+    if (!live || !['QUEUED', 'PROCESSING'].includes(live.status)) {
+      await this.prisma.whatsAppCampaignRecipient.updateMany({
+        where: { id: row.id, submissionStatus: 'PROCESSING', apiCallStartedAt: null },
+        data: {
+          submissionStatus: live?.status === 'CANCELLED' ? 'SKIPPED' : 'QUEUED',
+          failureCode: live?.status === 'CANCELLED' ? 'CANCELLED' : null,
+          failureReason: live?.status === 'CANCELLED' ? 'Campaign cancelled before this message was sent.' : null,
+          leaseExpiresAt: null,
+          nextAttemptAt: null,
+        },
+      });
+      return null;
+    }
+
+    // Re-check opt-out / live platform consent after confirm so a later STOP or opt-out clears the send.
+    if (await this.consent.isBlockedAtSendTime(row.phoneE164, row.consentBasis)) {
       await this.prisma.whatsAppCampaignRecipient.updateMany({
         where: { id: row.id, submissionStatus: 'PROCESSING' },
         data: {
           validationStatus: 'SUPPRESSED',
           validationReason: VALIDATION_REASONS.OPTED_OUT,
-          validationDetail: 'Number opted out after the campaign was confirmed; message was not sent.',
+          validationDetail: 'Consent was withdrawn after the campaign was confirmed; message was not sent.',
           submissionStatus: 'SKIPPED',
           failureCode: VALIDATION_REASONS.OPTED_OUT,
-          failureReason: 'Number is on the opt-out / suppression list.',
+          failureReason: 'Number is opted out or no longer has platform WhatsApp consent.',
           leaseExpiresAt: null,
           nextAttemptAt: null,
         },

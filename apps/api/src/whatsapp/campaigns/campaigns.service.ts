@@ -673,19 +673,40 @@ export class CampaignsService {
     const campaign = await this.getCampaign(actor, id);
     if (['COMPLETED', 'CANCELLED'].includes(campaign.status)) throw new ConflictException(`This campaign is already ${campaign.status.toLowerCase()}.`);
     const now = new Date();
-    const skipped = await this.prisma.$transaction(async (tx) => {
-      await tx.whatsAppCampaign.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: now, pausedReason: null } });
-      // Messages already handed to Meta cannot be recalled; everything still waiting is withdrawn.
-      return tx.whatsAppCampaignRecipient.updateMany({
-        where: { campaignId: id, submissionStatus: 'QUEUED' },
-        data: { submissionStatus: 'SKIPPED', failureCode: 'CANCELLED', failureReason: 'Campaign cancelled before this message was sent.', nextAttemptAt: null },
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.whatsAppCampaign.update({
+        where: { id },
+        data: { status: 'CANCELLED', cancelledAt: now, pausedReason: null, workerLeaseUntil: null },
       });
+      // Waiting rows and claimed-but-not-yet-sent rows are withdrawn. Rows whose Graph call may
+      // already have left the process are parked as UNCERTAIN (they cannot be recalled safely).
+      const skipped = await tx.whatsAppCampaignRecipient.updateMany({
+        where: { campaignId: id, submissionStatus: { in: ['QUEUED', 'PROCESSING'] }, apiCallStartedAt: null },
+        data: {
+          submissionStatus: 'SKIPPED',
+          failureCode: 'CANCELLED',
+          failureReason: 'Campaign cancelled before this message was sent.',
+          nextAttemptAt: null,
+          leaseExpiresAt: null,
+        },
+      });
+      const uncertain = await tx.whatsAppCampaignRecipient.updateMany({
+        where: { campaignId: id, submissionStatus: 'PROCESSING', apiCallStartedAt: { not: null } },
+        data: {
+          submissionStatus: 'UNCERTAIN',
+          failureCode: 'OUTCOME_UNKNOWN',
+          failureReason: 'Campaign cancelled while this message was being submitted. It may or may not have been sent.',
+          leaseExpiresAt: null,
+          nextAttemptAt: null,
+        },
+      });
+      return { skipped: skipped.count, uncertain: uncertain.count };
     });
     await writeCampaignAudit(this.prisma, actor, {
       action: 'WHATSAPP_CAMPAIGN_CANCELLED',
       resourceType: 'WHATSAPP_CAMPAIGN',
       resourceId: id,
-      newValue: { withdrawn: skipped.count },
+      newValue: result,
     });
     return this.detail(actor, id);
   }

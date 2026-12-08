@@ -53,8 +53,9 @@ describe('Cloud API outcome classification', () => {
   });
 
   it('never stores tokens or phone numbers from provider responses', () => {
-    const cleaned = JSON.stringify(sanitizeProviderResponse({ messages: [{ id: 'wamid.1' }], contacts: [{ input: '+919876543210', wa_id: '919876543210' }], access_token: 'EAAB123', error: { message: 'Bearer EAAB123xyz bad' } }));
-    assert.ok(!/EAAB123/.test(cleaned));
+    const cleaned = JSON.stringify(sanitizeProviderResponse({ messages: [{ id: 'wamid.1' }], contacts: [{ input: '+919876543210', wa_id: '919876543210' }], access_token: 'TEST_ACCESS_TOKEN', error: { message: 'Bearer TEST_ACCESS_TOKEN bad' } }));
+    assert.ok(!/TEST_ACCESS_TOKEN/.test(cleaned));
+    assert.ok(/Bearer \[redacted\]/.test(cleaned));
     assert.ok(/wamid\.1/.test(cleaned));
     assert.ok(!/919876543210/.test(cleaned));
   });
