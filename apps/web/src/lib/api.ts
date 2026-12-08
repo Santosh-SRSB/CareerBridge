@@ -52,6 +52,23 @@ import type { AdminProgressReport } from './admin-progress';
 import type { AdminAccountDeletionPreview, AdminDeletableKind } from './admin-account-deletion';
 import { GENERIC_ERROR_MESSAGE, NETWORK_ERROR_MESSAGE } from './client-errors';
 import { fitAvoidList, fitExperienceBullets } from './improve-payload';
+import { fetchCampaignFile, buildQuery } from './whatsapp-campaigns';
+import type {
+  CampaignConfig,
+  CampaignDetail,
+  CampaignExportKind,
+  CampaignListResult,
+  CampaignOperations,
+  CampaignOverview,
+  CampaignPreview,
+  CampaignSettings,
+  CampaignTemplate,
+  RecipientEvent,
+  RecipientListResult,
+  SuppressionRow,
+  TemplateListResult,
+  VariableSpecInput,
+} from './whatsapp-campaigns';
 
 function resolveApiUrl(): string {
   const fromEnv = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/$/, '');
@@ -2714,3 +2731,195 @@ async function refreshSession() {
     return false;
   }
 }
+
+// ---------------------------------------------------------------------------------------------- WhatsApp campaigns (Admin ? Send)
+
+const CAMPAIGNS = '/admin/whatsapp-campaigns';
+
+export type CampaignFilterParams = {
+  preset?: string;
+  from?: string;
+  to?: string;
+  status?: string;
+  search?: string;
+  mine?: boolean;
+  page?: number;
+  pageSize?: number;
+};
+
+export async function getCampaignConfig() {
+  return request<CampaignConfig>(`${CAMPAIGNS}/config`);
+}
+
+export async function getCampaignOverview(params: CampaignFilterParams) {
+  return request<CampaignOverview>(`${CAMPAIGNS}/overview${buildQuery({ preset: params.preset, from: params.from, to: params.to, mine: params.mine })}`);
+}
+
+export async function listCampaigns(params: CampaignFilterParams) {
+  return request<CampaignListResult>(`${CAMPAIGNS}${buildQuery({ ...params })}`);
+}
+
+export async function getCampaign(id: string) {
+  return request<CampaignDetail>(`${CAMPAIGNS}/${encodeURIComponent(id)}`);
+}
+
+export async function uploadCampaignFile(file: File, options: { defaultCountry?: string; idempotencyKey: string }) {
+  const form = new FormData();
+  if (options.defaultCountry) form.append('defaultCountry', options.defaultCountry);
+  form.append('file', file);
+  return request<CampaignDetail>(CAMPAIGNS, {
+    method: 'POST',
+    body: form,
+    headers: { 'Idempotency-Key': options.idempotencyKey },
+  });
+}
+
+export type ConfigureCampaignPayload = {
+  phoneColumn?: string;
+  nameColumn?: string | null;
+  emailColumn?: string | null;
+  defaultCountry?: string;
+  templateId?: string | null;
+  variables?: Record<string, VariableSpecInput> | null;
+};
+
+export async function configureCampaign(id: string, payload: ConfigureCampaignPayload) {
+  return request<CampaignDetail>(`${CAMPAIGNS}/${encodeURIComponent(id)}/configure`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getCampaignPreview(id: string) {
+  return request<CampaignPreview>(`${CAMPAIGNS}/${encodeURIComponent(id)}/preview`);
+}
+
+export async function confirmCampaign(
+  id: string,
+  payload: { name: string; consentAttested?: boolean },
+  idempotencyKey: string,
+) {
+  return request<CampaignDetail>(`${CAMPAIGNS}/${encodeURIComponent(id)}/confirm`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ ...payload, confirmSend: true }),
+  });
+}
+
+export async function campaignAction(id: string, action: 'pause' | 'resume' | 'cancel' | 'requeue-uncertain') {
+  // Re-queueing unknown-outcome messages can duplicate them; the API insists on an explicit flag (the UI asks first).
+  const body = action === 'requeue-uncertain' ? { confirmDuplicateRisk: true } : {};
+  return request<unknown>(`${CAMPAIGNS}/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function discardCampaignDraft(id: string) {
+  return request<{ discarded: boolean }>(`${CAMPAIGNS}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listCampaignRecipients(
+  id: string,
+  params: { filter?: string; search?: string; page?: number; pageSize?: number },
+) {
+  return request<RecipientListResult>(`${CAMPAIGNS}/${encodeURIComponent(id)}/recipients${buildQuery({ ...params })}`);
+}
+
+export async function getRecipientEvents(id: string, recipientId: string) {
+  return request<{ items: RecipientEvent[] }>(
+    `${CAMPAIGNS}/${encodeURIComponent(id)}/recipients/${encodeURIComponent(recipientId)}/events`,
+  );
+}
+
+async function downloadCampaignFile(path: string, fallbackName: string) {
+  const file = await fetchCampaignFile(path, fallbackName, {
+    fetch: (url, init) => fetch(url, init),
+    baseUrl: API_URL,
+    token: getAccessToken(),
+    refreshToken: async () => ((await refreshSession()) ? getAccessToken() : null),
+  });
+  saveBlobFile(file.blob, file.fileName);
+  return file.fileName;
+}
+
+export function downloadCampaignSample() {
+  return downloadCampaignFile(`${CAMPAIGNS}/sample-file`, 'careerbridge-whatsapp-campaign-sample.xlsx');
+}
+
+export function downloadCampaignValidationReport(id: string) {
+  return downloadCampaignFile(`${CAMPAIGNS}/${encodeURIComponent(id)}/validation-report`, 'campaign-validation-report.xlsx');
+}
+
+export function downloadCampaignReport(id: string, kind: CampaignExportKind) {
+  return downloadCampaignFile(`${CAMPAIGNS}/${encodeURIComponent(id)}/export/${kind}`, `campaign-${kind}-report.xlsx`);
+}
+
+/** "Download Filtered Report": every campaign recipient matching the history filters, not just the visible page. */
+export function downloadFilteredCampaignReport(params: CampaignFilterParams, kind: CampaignExportKind = 'complete') {
+  return downloadCampaignFile(
+    `${CAMPAIGNS}/export${buildQuery({ kind, preset: params.preset, from: params.from, to: params.to, status: params.status, search: params.search, mine: params.mine })}`,
+    'campaign-filtered-report.xlsx',
+  );
+}
+
+// Super Admin only (the API enforces this; the UI merely hides the panels from others).
+export async function listCampaignTemplates() {
+  return request<TemplateListResult>(`${CAMPAIGNS}/templates`);
+}
+
+export async function syncCampaignTemplate(id: string) {
+  return request<{ synced: boolean; reason?: string; message?: string; metaStatus?: string; template: CampaignTemplate }>(
+    `${CAMPAIGNS}/templates/${encodeURIComponent(id)}/sync`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+}
+
+export async function updateCampaignTemplate(id: string, payload: Record<string, unknown>) {
+  return request<CampaignTemplate>(`${CAMPAIGNS}/templates/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function activateCampaignTemplate(id: string, confirmManualApproval: boolean) {
+  return request<CampaignTemplate>(`${CAMPAIGNS}/templates/${encodeURIComponent(id)}/activate`, {
+    method: 'POST',
+    body: JSON.stringify({ confirmManualApproval }),
+  });
+}
+
+export async function deactivateCampaignTemplate(id: string) {
+  return request<CampaignTemplate>(`${CAMPAIGNS}/templates/${encodeURIComponent(id)}/deactivate`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getCampaignSettings() {
+  return request<CampaignSettings>(`${CAMPAIGNS}/settings`);
+}
+
+export async function updateCampaignSettings(payload: Partial<Omit<CampaignSettings, 'batchSize'>>) {
+  return request<CampaignSettings>(`${CAMPAIGNS}/settings`, { method: 'PATCH', body: JSON.stringify(payload) });
+}
+
+export async function getCampaignOperations() {
+  return request<CampaignOperations>(`${CAMPAIGNS}/operations`);
+}
+
+export async function recoverCampaigns() {
+  return request<unknown>(`${CAMPAIGNS}/operations/recover`, { method: 'POST', body: JSON.stringify({}) });
+}
+
+export async function listCampaignSuppressions(params: { search?: string; page?: number; pageSize?: number }) {
+  return request<{ total: number; items: SuppressionRow[] }>(`${CAMPAIGNS}/suppressions${buildQuery({ ...params })}`);
+}
+
+export async function addCampaignSuppression(phone: string, note?: string) {
+  return request<unknown>(`${CAMPAIGNS}/suppressions`, { method: 'POST', body: JSON.stringify({ phone, note: note || undefined }) });
+}
+
+export async function removeCampaignSuppression(id: string) {
+  return request<unknown>(`${CAMPAIGNS}/suppressions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function createCampaignTemplate(payload: { name: string; language: string; category?: string }) {
+  return request<CampaignTemplate>(`${CAMPAIGNS}

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CloudTasksService } from '../common/tasks/cloud-tasks.service';
 import { candidateRescheduleUrl, interviewMeetingUrl } from '../common/web/public-web-url';
@@ -7,6 +7,8 @@ import { InterviewAvailabilityService } from '../interview-availability/intervie
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WhatsAppService } from './whatsapp.service';
+import { CampaignEventsService } from './campaigns/campaign-events.service';
+import { CampaignConsentService } from './campaigns/campaign-consent.service';
 import { consentedWhatsAppNumber, isReminderStillValid, phonesMatch } from './interview-lifecycle.util';
 import { formatInterviewWhen, resolveTemplateName, simulatedButtonPayload } from './whatsapp.templates';
 import {
@@ -38,12 +40,30 @@ export class WhatsAppWebhookService {
     private readonly cloudTasks: CloudTasksService,
     private readonly notifications: NotificationsService,
     private readonly availability?: InterviewAvailabilityService,
+    /** Bulk campaign tracking (same webhook, same signature check). Optional so interview-only setups and tests are unaffected. */
+    @Optional() private readonly campaignEvents?: CampaignEventsService,
+    @Optional() private readonly campaignConsent?: CampaignConsentService,
   ) {}
 
   async handleWebhook(body: WhatsAppWebhookBody) {
     if (body.object !== 'whatsapp_business_account') {
       this.logger.debug(`Ignoring webhook object: ${body.object || 'unknown'}`);
       return { handled: false };
+    }
+
+    // Campaign delivery tracking first; a failure here must not stop interview handling below.
+    let campaignError: unknown;
+    if (this.campaignEvents) {
+      try {
+        await this.campaignEvents.ingestWebhookBody(body);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (/whatsapp_message_events|whatsapp_campaign|does not exist/i.test(message)) {
+          this.logger.warn('Campaign tables are missing (migration not applied); skipping campaign status tracking.');
+        } else {
+          campaignError = err;
+        }
+      }
     }
 
     for (const entry of body.entry || []) {
@@ -60,6 +80,8 @@ export class WhatsAppWebhookService {
         }
       }
     }
+    // Surface it after the rest was processed so Meta redelivers (campaign events are idempotent).
+    if (campaignError) throw campaignError;
     return { handled: true };
   }
 
@@ -237,6 +259,13 @@ export class WhatsAppWebhookService {
           candidateId: candidate?.id,
         });
       }
+    }
+
+    if (this.campaignConsent && (message.type === 'text' || message.type === 'button')) {
+      // STOP / UNSUBSCRIBE etc. feed the central suppression list used by every campaign.
+      await this.campaignConsent
+        .handleInboundText(message.from, message.text?.body ?? message.button?.text)
+        .catch((err) => this.logger.warn(`Campaign opt-out handling failed: ${err instanceof Error ? err.message : String(err)}`));
     }
   }
 

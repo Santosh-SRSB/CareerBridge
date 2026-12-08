@@ -1097,6 +1097,90 @@ export class WhatsAppService {
     return remember(judgeTemplateUrl((result.data as { data?: unknown }).data, { name: templateName, language, expectedPrefix }));
   }
 
+  /** Business sender number as configured (display format), used to refuse messaging ourselves. */
+  getDisplayPhone() {
+    return this.config.get<string>('WHATSAPP_DISPLAY_PHONE') || null;
+  }
+
+  /**
+   * Campaign sender / template sync entry point. Unlike graphRequest it keeps the HTTP status, applies a hard
+   * timeout and tells apart "the request never left" from "the outcome is unknown", which the bulk sender needs to
+   * avoid duplicate messages. Credentials stay on the server; nothing here is returned to API clients.
+   */
+  async graphCall(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: Record<string, unknown>,
+    timeoutMs = 20_000,
+  ): Promise<{
+    httpStatus: number;
+    body: unknown;
+    retryAfterSeconds?: number | null;
+    networkError?: { message: string; phase: 'before_send' | 'unknown' };
+  }> {
+    const token = this.config.get<string>('WHATSAPP_ACCESS_TOKEN', '');
+    const version = this.config.get<string>('WHATSAPP_API_VERSION', 'v21.0');
+    if (!token) {
+      return { httpStatus: 0, body: null, networkError: { message: 'WHATSAPP_ACCESS_TOKEN is not configured', phase: 'before_send' } };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`https://graph.facebook.com/${version}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: controller.signal,
+      });
+      const parsed = await response.json().catch(() => null);
+      const retryAfter = Number(response.headers.get('retry-after'));
+      return {
+        httpStatus: response.status,
+        body: parsed,
+        retryAfterSeconds: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+      };
+    } catch (err) {
+      const cause = (err as { cause?: { code?: string } })?.cause;
+      const code = cause?.code || (err as { code?: string })?.code || '';
+      const beforeSend = [
+        'ENOTFOUND',
+        'EAI_AGAIN',
+        'ECONNREFUSED',
+        'ERR_INVALID_URL',
+        'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        'CERT_HAS_EXPIRED',
+        'DEPTH_ZERO_SELF_SIGNED_CERT',
+      ].includes(code);
+      const message = err instanceof Error ? `${err.name}: ${err.message}${code ? ` (${code})` : ''}` : 'Network error';
+      this.logger.warn(`WhatsApp Graph ${method} ${path.split('?')[0]} transport error: ${message}`);
+      return { httpStatus: 0, body: null, networkError: { message, phase: beforeSend ? 'before_send' : 'unknown' } };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Message templates on the WhatsApp Business Account (needs WHATSAPP_BUSINESS_ACCOUNT_ID). */
+  async fetchMessageTemplates(name?: string) {
+    const wabaId = this.config.get<string>('WHATSAPP_BUSINESS_ACCOUNT_ID', '').trim();
+    if (!wabaId) return { configured: false as const };
+    const fields = 'id,name,status,category,language,components,rejected_reason';
+    const filter = name ? `&name=${encodeURIComponent(name)}` : '';
+    const result = await this.graphCall('GET', `/${wabaId}/message_templates?fields=${fields}&limit=100${filter}`);
+    if (result.networkError || result.httpStatus < 200 || result.httpStatus >= 300) {
+      const meta = (result.body as { error?: { message?: string } } | null)?.error?.message;
+      return {
+        configured: true as const,
+        ok: false as const,
+        message: meta || result.networkError?.message || `Meta API returned HTTP ${result.httpStatus}`,
+      };
+    }
+    const data = ((result.body as { data?: Array<Record<string, unknown>> } | null)?.data ?? []) as Array<Record<string, unknown>>;
+    return { configured: true as const, ok: true as const, templates: data };
+  }
+
   private async graphGet(path: string) {
     return this.graphRequest('GET', path);
   }

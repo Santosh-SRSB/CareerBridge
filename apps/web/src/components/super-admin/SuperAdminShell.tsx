@@ -26,6 +26,7 @@ const NAV: Array<{ id: SuperAdminNavId; label: string; href: string }> = [
   { id: 'testimonials', label: 'Testimonials', href: '/adminsrsb/dashboard?tab=testimonials' },
   { id: 'referrals', label: 'Referrals', href: '/adminsrsb/dashboard?tab=referrals' },
   { id: 'reports', label: 'Reports', href: '/adminsrsb/dashboard?tab=reports' },
+  { id: 'send', label: 'Send', href: '/adminsrsb/send' },
   { id: 'admins', label: 'Administration', href: '/adminsrsb/dashboard?tab=admins' },
   { id: 'settings', label: 'Settings', href: '/adminsrsb/dashboard?tab=settings' },
   { id: 'audit', label: 'Audit', href: '/adminsrsb/dashboard?tab=audit' },

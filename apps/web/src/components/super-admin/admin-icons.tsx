@@ -74,6 +74,12 @@ const PATHS: Record<SuperAdminNavId, React.ReactNode> = {
       <path d="M7 15v3M12 9v9M17 5v13" />
     </>
   ),
+  send: (
+    <>
+      <path d="M22 2 11 13" />
+      <path d="M22 2 15 22 11 13 2 9z" />
+    </>
+  ),
   admins: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />,
   settings: (
     <>

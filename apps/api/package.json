@@ -19,6 +19,8 @@
     "test:resume-layout": "node -r ts-node/register/transpile-only --test src/resumes/layout-sanitize.unit.test.ts",
     "test:resume": "node -r ts-node/register/transpile-only --test src/resumes/*.unit.test.ts",
     "test:whatsapp": "node --experimental-strip-types --test src/whatsapp/whatsapp.lifecycle.unit.test.ts src/whatsapp/whatsapp.event-log.unit.test.ts",
+    "test:campaigns": "node -r ts-node/register/transpile-only --test src/whatsapp/campaigns/*.unit.test.ts",
+    "test:campaigns:integration": "node -r ts-node/register/transpile-only --test src/whatsapp/campaigns/campaigns.integration.test.ts",
     "test:whatsapp-flow": "node -r ts-node/register/transpile-only --test src/whatsapp/whatsapp-flow.unit.test.ts src/whatsapp/whatsapp-window.unit.test.ts src/whatsapp/whatsapp-hardening.unit.test.ts src/whatsapp/whatsapp.admin.controller.unit.test.ts src/whatsapp/whatsapp.admin.throttle.http.unit.test.ts src/whatsapp/whatsapp.task-retry.unit.test.ts src/whatsapp/pg-harness-guard.unit.test.ts",
     "test:whatsapp-pg": "node -r ts-node/register/transpile-only --test src/whatsapp/pg-test/whatsapp-idempotency.pg.test.ts",
     "test:whatsapp-profile": "node -r ts-node/register/transpile-only --test scripts/whatsapp-profile-dev.unit.test.ts",
@@ -57,13 +59,15 @@
     "class-validator": "^0.14.1",
     "exceljs": "^4.4.0",
     "firebase-admin": "^13.2.0",
+    "libphonenumber-js": "^1.13.18",
     "nodemailer": "^9.0.5",
     "openai": "^7.5.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pdf-lib": "^1.17.1",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2"
+    "rxjs": "^7.8.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@nestjs/cli": "^10.4.9",
