@@ -23,6 +23,8 @@ import { assertTaskSecret, isTaskSecretRequired } from '../common/tasks/assert-t
 import { WhatsAppService } from './whatsapp.service';
 import { WhatsAppWebhookService } from './whatsapp.webhook.service';
 import { InterviewWhatsAppService } from './interview-whatsapp.service';
+import { CampaignWorkerService } from './campaigns/campaign-worker.service';
+import { CAMPAIGN_TASK_TYPES } from './campaigns/campaign.constants';
 import type { ReminderKind } from './whatsapp.types';
 
 function isReminderKind(kind: string | undefined): kind is ReminderKind {
@@ -59,6 +61,7 @@ export class WhatsAppController {
     private readonly whatsapp: WhatsAppService,
     private readonly webhook: WhatsAppWebhookService,
     private readonly interviewNotify: InterviewWhatsAppService,
+    private readonly campaignWorker: CampaignWorkerService,
   ) {}
 
   /**
@@ -112,7 +115,7 @@ export class WhatsAppController {
   @HttpCode(200)
   async runTask(
     @Headers('x-whatsapp-task-secret') secret: string | undefined,
-    @Body() body: { type?: string; interviewId?: string; kind?: string },
+    @Body() body: { type?: string; interviewId?: string; kind?: string; campaignId?: string },
     @Headers('x-cloudtasks-taskretrycount') retryCountHeader?: string,
   ) {
     assertTaskSecret(process.env.WHATSAPP_TASK_SECRET, secret, {
@@ -131,6 +134,14 @@ export class WhatsAppController {
     if (body.type === 'interview_reminder' && body.interviewId && isReminderKind(body.kind)) {
       const result = await this.webhook.sendReminderNow(body.interviewId, body.kind);
       return this.retryOnlyIfUnavailable(result, retryPending, body.type);
+    }
+    // Bulk campaign dispatch is safe to repeat: the campaign lease and recipient claim are atomic.
+    // Non-2xx would make Cloud Tasks retry; dispatch reports problems in its result instead.
+    if (body.type === CAMPAIGN_TASK_TYPES.dispatch && body.campaignId) {
+      return this.campaignWorker.dispatch(body.campaignId);
+    }
+    if (body.type === CAMPAIGN_TASK_TYPES.recover) {
+      return this.campaignWorker.recoverAll();
     }
     return { ok: false, reason: 'unknown_task' };
   }

@@ -1565,3 +1565,214 @@ model ReferralRewardTransaction {
 }
 
 
+
+// WhatsApp bulk campaigns (admin "Send" module).
+// Status columns are text constrained by CHECK constraints in the migration so a new state never needs an
+// ALTER TYPE. A partial unique index (one VALID recipient per phone per campaign) exists only in the migration SQL.
+// ---------------------------------------------------------------------------
+
+/// Marketing template configuration. Approval status is never assumed: it comes from Meta (statusSource META)
+/// or from an audited manual change by a Super Admin. A template is executable only when status = APPROVED and active.
+model WhatsAppCampaignTemplate {
+  id                String    @id @default(uuid())
+  name              String
+  language          String
+  category          String    @default("MARKETING")
+  status            String    @default("PENDING_REVIEW")
+  statusSource      String    @default("CONFIG") @map("status_source")
+  active            Boolean   @default(false)
+  displayName       String?   @map("display_name")
+  headerText        String?   @map("header_text")
+  bodyText          String?   @map("body_text") @db.Text
+  footerText        String?   @map("footer_text")
+  ctaLabel          String?   @map("cta_label")
+  ctaUrl            String?   @map("cta_url")
+  bodyVariableCount Int       @default(0) @map("body_variable_count")
+  /// [{ index, label, source: COLUMN | STATIC | CANDIDATE_NAME, column?, staticValue?, fallback? }]
+  variableMapping   Json      @default("[]") @map("variable_mapping")
+  /// Raw Meta components from the last sync (header/body/footer/buttons); null until synced.
+  components        Json?
+  metaTemplateId    String?   @map("meta_template_id")
+  metaRejectedReason String?  @map("meta_rejected_reason")
+  lastSyncedAt      DateTime? @map("last_synced_at")
+  activatedBy       String?   @map("activated_by")
+  activatedAt       DateTime? @map("activated_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  campaigns WhatsAppCampaign[]
+
+  @@unique([name, language])
+  @@index([status, active])
+  @@map("whatsapp_campaign_templates")
+}
+
+model WhatsAppCampaign {
+  id                     String    @id @default(uuid())
+  /// Human-readable campaign id shown in the UI and every report.
+  code                   String    @unique
+  name                   String?
+  /// DRAFT | QUEUED | PROCESSING | PAUSED | COMPLETED | CANCELLED
+  status                 String    @default("DRAFT")
+  templateId             String?   @map("template_id")
+  templateName           String?   @map("template_name")
+  templateLanguage       String?   @map("template_language")
+  createdById            String    @map("created_by")
+  createdByLabel         String?   @map("created_by_label")
+  createIdempotencyKey   String?   @map("create_idempotency_key")
+  confirmIdempotencyKey  String?   @map("confirm_idempotency_key")
+  sourceFileName         String    @map("source_file_name")
+  sourceFileSize         Int       @map("source_file_size")
+  sourceFileSha256       String    @map("source_file_sha256")
+  columns                Json      @default("[]")
+  /// { phoneColumn, nameColumn?, emailColumn?, variables?: { "<index>": { source, column?, staticValue? } } }
+  columnMapping          Json?     @map("column_mapping")
+  defaultCountry         String    @default("IN") @map("default_country")
+  totalRows              Int       @default(0) @map("total_rows")
+  emptyRows              Int       @default(0) @map("empty_rows")
+  consentAttested        Boolean   @default(false) @map("consent_attested")
+  consentAttestedAt      DateTime? @map("consent_attested_at")
+  unknownNumberPolicy    String?   @map("unknown_number_policy")
+  ratePerSecond          Int       @default(10) @map("rate_per_second")
+  concurrency            Int       @default(5)
+  maxAttempts            Int       @default(5) @map("max_attempts")
+  workerLeaseUntil       DateTime? @map("worker_lease_until")
+  pausedReason           String?   @map("paused_reason")
+  lastError              String?   @map("last_error")
+  confirmedAt            DateTime? @map("confirmed_at")
+  startedAt              DateTime? @map("started_at")
+  completedAt            DateTime? @map("completed_at")
+  cancelledAt            DateTime? @map("cancelled_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  template   WhatsAppCampaignTemplate?   @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  recipients WhatsAppCampaignRecipient[]
+  events     WhatsAppMessageEvent[]
+  exports    WhatsAppCampaignExport[]
+
+  @@unique([createdById, createIdempotencyKey])
+  @@index([createdById, createdAt])
+  @@index([status, updatedAt])
+  @@index([createdAt])
+  @@map("whatsapp_campaigns")
+}
+
+/// One row per uploaded Excel row, including invalid / duplicate / suppressed rows (never silently dropped).
+model WhatsAppCampaignRecipient {
+  id               String    @id @default(uuid())
+  campaignId       String    @map("campaign_id")
+  rowNumber        Int       @map("row_number")
+  candidateName    String?   @map("candidate_name")
+  email            String?
+  rawPhone         String?   @map("raw_phone")
+  phoneE164        String?   @map("phone_e164")
+  rawData          Json      @map("raw_data")
+  /// PENDING | VALID | INVALID | DUPLICATE | SUPPRESSED
+  validationStatus String    @default("PENDING") @map("validation_status")
+  validationReason String?   @map("validation_reason")
+  validationDetail String?   @map("validation_detail")
+  /// PLATFORM_OPT_IN | ADMIN_ATTESTATION (set only for VALID rows)
+  consentBasis     String?   @map("consent_basis")
+  candidateId      String?   @map("candidate_id")
+  /// Resolved body parameters, frozen when the campaign is confirmed.
+  templateParams   Json?     @map("template_params")
+  /// NOT_QUEUED | QUEUED | PROCESSING | SUBMITTED | FAILED | UNCERTAIN | SKIPPED
+  submissionStatus String    @default("NOT_QUEUED") @map("submission_status")
+  /// NONE | SENT | DELIVERED | READ | FAILED
+  deliveryStatus   String    @default("NONE") @map("delivery_status")
+  attemptCount     Int       @default(0) @map("attempt_count")
+  nextAttemptAt    DateTime? @map("next_attempt_at")
+  leaseExpiresAt   DateTime? @map("lease_expires_at")
+  /// Set immediately before the Graph API call; a row whose lease expired with this set may already have been sent.
+  apiCallStartedAt DateTime? @map("api_call_started_at")
+  metaMessageId    String?   @unique @map("meta_message_id")
+  providerResponse Json?     @map("provider_response")
+  failureCode      String?   @map("failure_code")
+  failureReason    String?   @map("failure_reason")
+  queuedAt         DateTime? @map("queued_at")
+  submittedAt      DateTime? @map("submitted_at")
+  sentAt           DateTime? @map("sent_at")
+  deliveredAt      DateTime? @map("delivered_at")
+  readAt           DateTime? @map("read_at")
+  failedAt         DateTime? @map("failed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  campaign WhatsAppCampaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  events   WhatsAppMessageEvent[]
+
+  @@unique([campaignId, rowNumber])
+  @@index([campaignId, validationStatus])
+  @@index([campaignId, submissionStatus, nextAttemptAt], map: "whatsapp_campaign_recipients_queue_idx")
+  @@index([campaignId, deliveryStatus])
+  @@index([phoneE164])
+  @@map("whatsapp_campaign_recipients")
+}
+
+/// Append-only lifecycle history: API submission outcomes and Meta webhook statuses.
+model WhatsAppMessageEvent {
+  id             String    @id @default(uuid())
+  campaignId     String?   @map("campaign_id")
+  recipientId    String?   @map("recipient_id")
+  metaMessageId  String?   @map("meta_message_id")
+  /// WEBHOOK | API
+  source         String
+  /// sent | delivered | read | failed | api_accepted | api_rejected | api_uncertain | api_retry_scheduled
+  eventType      String    @map("event_type")
+  eventTimestamp DateTime? @map("event_timestamp")
+  receivedAt     DateTime  @default(now()) @map("received_at")
+  errorCode      String?   @map("error_code")
+  errorMessage   String?   @map("error_message")
+  opaqueData     String?   @map("opaque_data")
+  payload        Json?
+  /// Deduplication key: the same Meta status delivered twice stores one row.
+  eventKey       String    @unique @map("event_key")
+
+  campaign  WhatsAppCampaign?          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  recipient WhatsAppCampaignRecipient? @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([metaMessageId])
+  @@index([recipientId, receivedAt])
+  @@index([campaignId, receivedAt])
+  @@map("whatsapp_message_events")
+}
+
+model WhatsAppCampaignExport {
+  id          String    @id @default(uuid())
+  campaignId  String?   @map("campaign_id")
+  requestedBy String    @map("requested_by")
+  kind        String
+  filters     Json?
+  /// RUNNING | COMPLETED | FAILED
+  status      String    @default("RUNNING")
+  rowCount    Int       @default(0) @map("row_count")
+  fileName    String?   @map("file_name")
+  error       String?
+  startedAt   DateTime  @default(now()) @map("started_at")
+  completedAt DateTime? @map("completed_at")
+
+  campaign WhatsAppCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  @@index([requestedBy, startedAt])
+  @@index([campaignId])
+  @@map("whatsapp_campaign_exports")
+}
+
+/// Central suppression list: numbers that must never receive a campaign message.
+model WhatsAppSuppression {
+  id        String    @id @default(uuid())
+  phoneE164 String    @unique @map("phone_e164")
+  /// OPT_OUT_KEYWORD | MANUAL
+  reason    String
+  /// WEBHOOK | ADMIN
+  source    String
+  note      String?
+  createdBy String?   @map("created_by")
+  createdAt DateTime  @default(now()) @map("created_at")
+  removedAt DateTime? @map("removed_at")
+  removedBy String?   @map("removed_by")
+
+  @@index([removedAt])
+  @@map("whatsapp_suppressions")
+}

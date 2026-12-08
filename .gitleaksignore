@@ -4,3 +4,6 @@
 # Do not broaden beyond these two fingerprints.
 b43628178e0fb127e708c30d59ccb53e292c8462:apps/api/src/platform/client-error-sanitize.unit.test.ts:jwt:9
 b43628178e0fb127e708c30d59ccb53e292c8462:apps/api/src/platform/client-error-sanitize.unit.test.ts:private-key:43
+# False-positive test fixture strings (idempotency keys), introduced in 25402cf and removed later.
+25402cf6972dbd15e242e57ac74a0e6c900f77a9:apps/api/src/whatsapp/campaigns/campaigns.integration.test.ts:generic-api-key:254
+25402cf6972dbd15e242e57ac74a0e6c900f77a9:apps/api/src/whatsapp/campaigns/campaigns.integration.test.ts:generic-api-key:256

@@ -56,6 +56,7 @@ export const TAB_THEME: Record<
       'Refer & Earn: Fresher 3 register+login → 10 pts; Experienced 1 register+login → 5 pts; UPI payouts',
   },
   reports: { ...SA_TONE, title: 'Reports', blurb: 'Operational metric packs' },
+  send: { ...SA_TONE, title: 'Send', blurb: 'WhatsApp bulk campaigns · upload, validate, send, track' },
   admins: { ...SA_TONE, title: 'Administration', blurb: 'Staff access control' },
   settings: { ...SA_TONE, title: 'Settings', blurb: 'Controlled platform configuration' },
   audit: { ...SA_TONE, title: 'Audit', blurb: 'Chronological action trail' },

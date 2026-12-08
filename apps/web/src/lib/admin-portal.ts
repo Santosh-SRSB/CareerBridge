@@ -12,6 +12,7 @@ export type SuperAdminNavId =
   | 'testimonials'
   | 'referrals'
   | 'reports'
+  | 'send'
   | 'admins'
   | 'settings'
   | 'audit'
@@ -45,6 +46,8 @@ export const ADMIN_NAV_ROLES: Record<SuperAdminNavId, StaffRole[]> = {
   testimonials: ['SUPER_ADMIN', 'PLATFORM_ADMIN', 'PLATFORM_OPERATOR'],
   referrals: ['SUPER_ADMIN', 'PLATFORM_ADMIN'],
   reports: ['SUPER_ADMIN', 'PLATFORM_ADMIN'],
+  /** WhatsApp bulk campaigns: Admin (own campaigns) and Super Admin (everything). Operations has no access. */
+  send: ['SUPER_ADMIN', 'PLATFORM_ADMIN'],
   admins: ['SUPER_ADMIN'],
   settings: ['SUPER_ADMIN'],
   audit: ['SUPER_ADMIN', 'PLATFORM_ADMIN', 'PLATFORM_OPERATOR'],
