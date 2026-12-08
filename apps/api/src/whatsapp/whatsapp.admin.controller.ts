@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Logger, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Logger, NotFoundException, Post, Query, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -10,6 +10,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { PrismaService } from '../prisma/prisma.service';
 import { WhatsAppService, maskPhone } from './whatsapp.service';
 import { WhatsAppWebhookService } from './whatsapp.webhook.service';
+import { parseInteractivePayload, simulatedButtonPayload } from './whatsapp.templates';
 import { InterviewWhatsAppService } from './interview-whatsapp.service';
 import type { ReminderKind } from './whatsapp.types';
 
@@ -108,6 +109,17 @@ export class ResendInviteDto {
 /** Every endpoint below that can make WhatsApp send something (or change an interview). */
 const SEND_LIMIT = { default: { limit: 20, ttl: 60_000 } };
 
+type EnvReader = { get<T = string>(key: string): T | undefined };
+
+export function isProductionEnv(config: EnvReader) {
+  return String(config.get<string>('NODE_ENV') || '').trim() === 'production';
+}
+
+/** simulate-webhook: on outside production; in production only with WHATSAPP_ENABLE_SIMULATE_WEBHOOK=true. */
+export function simulateWebhookEnabled(config: EnvReader) {
+  return !isProductionEnv(config) || String(config.get<string>('WHATSAPP_ENABLE_SIMULATE_WEBHOOK') || '').trim() === 'true';
+}
+
 @ApiTags('admin-whatsapp')
 @ApiBearerAuth()
 @UseGuards(RolesGuard)
@@ -138,6 +150,54 @@ export class WhatsAppAdminController {
     const allowed = raw.split(',').map(normalise).filter(Boolean);
     if (!allowed.includes(normalise(to))) {
       throw new ForbiddenException('Recipient is not on the WhatsApp test allow-list.');
+    }
+  }
+
+  /**
+   * Same guard rail for the routes that message the candidate of an existing interview (resend-invite,
+   * reminder, simulate-webhook): the recipient is resolved exactly as the services resolve it
+   * (`resolveNotifyPhone`: opt-in and number precedence included), so the check applies to the number
+   * that would really be messaged. Unset allow-list = no lookup, behaviour unchanged. An interview that
+   * does not exist, or has no consented number, receives nothing and is left to the service to answer.
+   */
+  async assertInterviewRecipientAllowed(interviewId: string) {
+    if (!(this.config.get<string>('WHATSAPP_TEST_ALLOWED_RECIPIENTS') || '').trim()) return;
+    const interview = await this.prisma.employerInterview.findUnique({
+      where: { id: interviewId },
+      select: {
+        application: { select: { candidate: { select: { whatsappOptIn: true, whatsappNumber: true } } } },
+      },
+    });
+    const phone = interview ? this.webhook.resolveNotifyPhone(interview.application.candidate) : null;
+    if (phone) this.assertRecipientAllowed(phone);
+  }
+
+  /**
+   * simulate-webhook builds an "ACTION:<id>" payload that the real button handler re-parses (trim, split
+   * at the first ":", keyword fallback, lookup by phone when no id). The allow-list must therefore be
+   * checked against the interview THAT parse yields, not against the id as typed. An action that would
+   * have to find its interview by phone is refused while the allow-list is active.
+   */
+  async assertSimulateRecipientAllowed(dto: { action: string; interviewId: string; slotIso?: string }) {
+    if (!(this.config.get<string>('WHATSAPP_TEST_ALLOWED_RECIPIENTS') || '').trim()) return;
+    const parsed = parseInteractivePayload(simulatedButtonPayload(dto));
+    if (parsed.action === 'UNKNOWN') return; // the handler does nothing
+    if (!parsed.interviewId) {
+      throw new ForbiddenException('simulate-webhook needs an explicit interview id while the recipient allow-list is active.');
+    }
+    await this.assertInterviewRecipientAllowed(parsed.interviewId);
+  }
+
+  /**
+   * simulate-webhook acts as the candidate (confirm / reschedule / decline any interview, with the
+   * ownership check skipped) and can message real candidates, so it is OFF in production unless
+   * WHATSAPP_ENABLE_SIMULATE_WEBHOOK=true; once enabled there it is SUPER_ADMIN only. Outside
+   * production it stays available to the controller's normal admin roles.
+   */
+  assertSimulateAllowed(user: { role?: string } | undefined) {
+    if (!simulateWebhookEnabled(this.config)) throw new NotFoundException();
+    if (isProductionEnv(this.config) && user?.role !== UserType.SUPER_ADMIN) {
+      throw new ForbiddenException('simulate-webhook requires a super admin in production.');
     }
   }
 
@@ -243,7 +303,9 @@ export class WhatsAppAdminController {
 
   @Post('test/simulate-webhook')
   @Throttle(SEND_LIMIT)
-  async simulate(@Body() dto: SimulateWebhookDto, @CurrentUser() user?: { id: string }) {
+  async simulate(@Body() dto: SimulateWebhookDto, @CurrentUser() user?: { id: string; role?: string }) {
+    this.assertSimulateAllowed(user);
+    await this.assertSimulateRecipientAllowed(dto);
     const result = await this.webhook.simulateButton(dto);
     await this.audit(user, 'WHATSAPP_SIMULATE_WEBHOOK', dto.interviewId, { action: dto.action });
     return result;
@@ -252,6 +314,7 @@ export class WhatsAppAdminController {
   @Post('test/reminder')
   @Throttle(SEND_LIMIT)
   async reminder(@Body() dto: ReminderDto, @CurrentUser() user?: { id: string }) {
+    await this.assertInterviewRecipientAllowed(dto.interviewId);
     const result = await this.webhook.sendReminderNow(dto.interviewId, dto.kind);
     await this.audit(user, 'WHATSAPP_TEST_REMINDER', dto.interviewId, { kind: dto.kind });
     return result;
@@ -260,6 +323,7 @@ export class WhatsAppAdminController {
   @Post('test/resend-invite')
   @Throttle(SEND_LIMIT)
   async resend(@Body() body: ResendInviteDto, @CurrentUser() user?: { id: string }) {
+    await this.assertInterviewRecipientAllowed(body.interviewId);
     const result = await this.interviewNotify.sendInvitationNow(body.interviewId);
     await this.audit(user, 'WHATSAPP_RESEND_INVITE', body.interviewId, {});
     return result;

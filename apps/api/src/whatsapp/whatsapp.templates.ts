@@ -334,6 +334,16 @@ export function startPayload(interviewId: string) {
   return `START:${interviewId}`;
 }
 
+/**
+ * The payload simulate-webhook feeds to the real button handler. Shared by the handler and the admin
+ * allow-list check so both see exactly the same interview id after `parseInteractivePayload`.
+ */
+export function simulatedButtonPayload(input: { action: string; interviewId: string; slotIso?: string }) {
+  return input.action === 'SLOT' && input.slotIso
+    ? `SLOT:${input.interviewId}:${input.slotIso}`
+    : `${input.action}:${input.interviewId}`;
+}
+
 export function parseInteractivePayload(raw: string | undefined): import('./whatsapp.types').ParsedInteractivePayload {
   if (!raw) return { action: 'UNKNOWN', raw: '' };
   const value = raw.trim();
