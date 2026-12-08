@@ -40,7 +40,16 @@ import type {
   WhatsAppTemplateName,
   WhatsAppWebhookBody,
 } from './whatsapp.types';
+import { judgeTemplateUrl, type TemplateUrlVerdict } from './whatsapp-template-url.util';
+import { candidateRescheduleUrl } from '../common/web/public-web-url';
 import { RESCHEDULE_FLOW_CTA, RESCHEDULE_FLOW_SCREEN } from './whatsapp-flow.util';
+import {
+  idempotencyKeyFor,
+  isUniqueViolation,
+  judgeExistingClaim,
+  type ExistingClaim,
+} from './whatsapp-idempotency.util';
+import { canTransition, statusesBelow, storedStatusFromMeta, type StoredDeliveryStatus } from './whatsapp-delivery.util';
 
 /** Flow tokens authorise a Flow submission; they are not kept in the message log. */
 function payloadForStorage(payload: Record<string, unknown>) {
@@ -49,11 +58,18 @@ function payloadForStorage(payload: Record<string, unknown>) {
 
 /** Meta normally answers in well under a second; a hung socket must not block a worker forever. */
 const GRAPH_TIMEOUT_MS = 15_000;
-/** Identical outbound messages to the same number inside this window are sent once. */
-const DEDUPE_WINDOW_MS = 30 * 60 * 1000;
+/** How many times an expired idempotency claim is retired and re-claimed before giving up. */
+const MAX_CLAIM_ATTEMPTS = 3;
 
-/** How a send ended. Only 'rejected' (a definite refusal) is safe to answer with a different message. */
-type SendOutcome = 'accepted' | 'rejected' | 'ambiguous' | 'duplicate';
+/**
+ * How a send ended. Only 'rejected' (a definite refusal) is safe to answer with a different message.
+ *  - accepted    Meta accepted the request (this is acceptance, not delivery)
+ *  - rejected    Meta (or a local rule) definitely refused it; nothing was sent
+ *  - ambiguous   the request may have reached Meta (timeout / network / 5xx); outcome unknown
+ *  - duplicate   an identical message is already in flight, accepted or unconfirmed; nothing was sent
+ *  - unavailable duplicate protection could not be established (database error); nothing was sent
+ */
+export type SendOutcome = 'accepted' | 'rejected' | 'ambiguous' | 'duplicate' | 'unavailable';
 
 function digitsOnly(phone: string) {
   return phone.replace(/\D/g, '');
@@ -63,6 +79,12 @@ function toWaId(phone: string) {
   const digits = digitsOnly(phone);
   if (digits.length === 10) return `91${digits}`;
   return digits;
+}
+
+/** Recipient shown in the admin event log / logs: never the full number. */
+export function maskPhone(phone: string) {
+  const digits = digitsOnly(phone);
+  return digits.length >= 4 ? `***${digits.slice(-2)}` : '***';
 }
 
 @Injectable()
@@ -232,6 +254,25 @@ export class WhatsAppService {
   }) {
     const to = toWaId(input.to);
     const templateName = resolveTemplateName(input.logicalTemplate);
+    if (input.urlButtonSuffix) {
+      // The button's base URL is fixed inside the approved template, not read from this server's
+      // environment: confirm it points at THIS environment's website before a candidate gets it.
+      const verdict = await this.verifyTemplateUrlTarget(templateName, input.languageCode);
+      if (!verdict.ok) {
+        this.logger.error(`Template ${templateName} not sent: button URL not verified (${verdict.reason})`);
+        this.events.push({
+          kind: 'ERROR',
+          summary: `Template ${templateName} blocked: button URL not verified (${verdict.reason})`,
+        });
+        return {
+          ok: false as const,
+          messageId: null as string | null,
+          recordId: null as string | null,
+          error: { error: { code: 'TEMPLATE_URL_UNVERIFIED', message: verdict.reason } } as unknown,
+          outcome: 'rejected' as SendOutcome,
+        };
+      }
+    }
     const components: Array<Record<string, unknown>> = [];
     if (input.bodyParams?.length) {
       components.push({
@@ -322,9 +363,11 @@ export class WhatsAppService {
       interviewId: input.interviewId,
       messageType,
     });
-    // Interactive link failed: the template is the fallback — but never after an unconfirmed or
-    // duplicate send, which may already have reached the candidate.
-    if (interactive.ok || interactive.outcome === 'ambiguous' || interactive.outcome === 'duplicate') return interactive;
+    // Interactive link failed: the template is the fallback — but only after a DEFINITE refusal. An
+    // unconfirmed or duplicate send may already have reached the candidate, and an `unavailable`
+    // (duplicate protection down) must not be worked around with a second message. The template
+    // itself is blocked unless its button URL is verified to point at this environment's website.
+    if (interactive.ok || interactive.outcome !== 'rejected') return interactive;
     return this.sendTemplate({
       to: input.to,
       logicalTemplate: 'INTERVIEW_RESCHEDULE',
@@ -682,32 +725,175 @@ export class WhatsAppService {
     return parseWaInteractivePayload(raw);
   }
 
-  async markDeliveryStatus(whatsappMessageId: string, status: string, timestamp?: string) {
-    const at = timestamp ? new Date(Number(timestamp) * 1000) : new Date();
-    const mapped =
-      status === 'delivered'
-        ? 'DELIVERED'
-        : status === 'read'
-          ? 'READ'
-          : status === 'failed'
-            ? 'FAILED'
-            : status === 'sent'
-              ? 'SENT'
-              : null;
-    if (!mapped) return null;
+  /**
+   * Applies a Meta delivery webhook to the stored OUTBOUND message.
+   *
+   * - Transitions only move forward (see whatsapp-delivery.util.ts), so duplicate, late or
+   *   out-of-order callbacks cannot regress a message.
+   * - The write is ONE conditional statement (`status` must still be lower than the new one), so two
+   *   callbacks racing each other cannot overwrite a higher status with a lower one.
+   * - Unknown message ids are ignored: nothing is created and no row is touched.
+   */
+  async applyDeliveryStatus(whatsappMessageId: string, status: string, timestamp?: string) {
+    const next = storedStatusFromMeta(status);
+    if (!next) return { matched: false, applied: false, reason: 'unsupported_status' as const };
+    const parsed = timestamp ? Number(timestamp) * 1000 : NaN;
+    const at = Number.isFinite(parsed) && parsed > 0 ? new Date(parsed) : new Date();
+
     const row = await this.prisma.whatsAppMessage.findFirst({
-      where: { whatsappMessageId },
+      where: { whatsappMessageId, direction: 'OUTBOUND' },
+      select: { id: true, status: true, deliveredAt: true },
     });
-    if (!row) return null;
-    return this.prisma.whatsAppMessage.update({
-      where: { id: row.id },
-      data: {
-        status: mapped,
-        ...(mapped === 'DELIVERED' ? { deliveredAt: at } : {}),
-        ...(mapped === 'READ' ? { readAt: at } : {}),
-        ...(mapped === 'SENT' ? { sentAt: at } : {}),
-      },
+    if (!row) return { matched: false, applied: false, reason: 'unknown_message' as const };
+    if (!canTransition(String(row.status), next)) {
+      return { matched: true, applied: false, reason: 'stale_or_duplicate' as const, status: String(row.status) };
+    }
+
+    const data: Record<string, unknown> = { status: next };
+    if (next === 'SENT') data.sentAt = at;
+    if (next === 'DELIVERED') data.deliveredAt = at;
+    if (next === 'READ') {
+      data.readAt = at;
+      // A read receipt implies it was delivered, even if that callback was lost or arrives later.
+      if (!row.deliveredAt) data.deliveredAt = at;
+    }
+    const updated = await this.prisma.whatsAppMessage.updateMany({
+      where: { id: row.id, status: { in: statusesBelow(next) as StoredDeliveryStatus[] } },
+      data,
     });
+    return updated.count === 1
+      ? { matched: true, applied: true, reason: 'applied' as const, status: next }
+      : { matched: true, applied: false, reason: 'stale_or_duplicate' as const };
+  }
+
+  /** Back-compatible wrapper: returns the updated row, or null when nothing was applied. */
+  async markDeliveryStatus(whatsappMessageId: string, status: string, timestamp?: string) {
+    const result = await this.applyDeliveryStatus(whatsappMessageId, status, timestamp);
+    if (!result.applied) return null;
+    return this.prisma.whatsAppMessage.findFirst({ where: { whatsappMessageId } });
+  }
+
+  /**
+   * Claims the idempotency key by INSERTing the message row. The unique index makes this atomic across
+   * every process and instance: exactly one concurrent caller gets the row, the others get `result`.
+   * Any database failure fails CLOSED — nothing is sent when duplicate protection cannot be established.
+   */
+  private async claimOutbound(input: {
+    to: string;
+    candidateId?: string;
+    interviewFk: string | null;
+    messageType: string;
+    templateName: string | null;
+    payloadJson: string;
+    idempotencyKey: string;
+    fromPhone: string | null;
+  }): Promise<
+    | { record: { id: string } }
+    | {
+        result: {
+          ok: boolean;
+          messageId: string | null;
+          recordId: string | null;
+          error?: unknown;
+          outcome: SendOutcome;
+        };
+      }
+  > {
+    const unavailable = (stage: string, err: unknown) => {
+      // Class and Prisma code only: Prisma error messages can embed the query parameters.
+      const code = (err as { code?: unknown })?.code;
+      this.logger.error(
+        `WhatsApp ${input.messageType} NOT sent: duplicate protection unavailable (${stage}; ${
+          err instanceof Error ? err.constructor.name : 'error'
+        }${typeof code === 'string' ? ` ${code}` : ''})`,
+      );
+      this.events.push({
+        kind: 'ERROR',
+        summary: `Not sent (duplicate protection unavailable): ${input.messageType}`,
+        detail: { stage },
+      });
+      return {
+        result: {
+          ok: false,
+          messageId: null,
+          recordId: null,
+          error: {
+            error: {
+              code: 'IDEMPOTENCY_UNAVAILABLE',
+              message: 'Duplicate protection could not be established; the message was not sent.',
+            },
+          },
+          outcome: 'unavailable' as SendOutcome,
+        },
+      };
+    };
+
+    for (let attempt = 1; attempt <= MAX_CLAIM_ATTEMPTS; attempt += 1) {
+      try {
+        const record = await this.prisma.whatsAppMessage.create({
+          data: {
+            candidateId: input.candidateId || null,
+            interviewId: input.interviewFk,
+            toPhone: input.to,
+            fromPhone: input.fromPhone,
+            messageType: input.messageType,
+            templateName: input.templateName,
+            direction: 'OUTBOUND',
+            status: 'QUEUED',
+            payloadJson: input.payloadJson,
+            idempotencyKey: input.idempotencyKey,
+          },
+        });
+        return { record };
+      } catch (err) {
+        if (!isUniqueViolation(err)) return unavailable('claim', err);
+      }
+
+      // Someone already holds this key. Decide from the stored row — never from a stale read.
+      let existing: ExistingClaim | null;
+      try {
+        existing = (await this.prisma.whatsAppMessage.findUnique({
+          where: { idempotencyKey: input.idempotencyKey },
+          select: { id: true, status: true, createdAt: true, whatsappMessageId: true },
+        })) as ExistingClaim | null;
+      } catch (err) {
+        return unavailable('lookup', err);
+      }
+      if (!existing) continue; // released between the conflict and the read — claim again
+
+      const verdict = judgeExistingClaim(existing);
+      if (verdict === 'retire') {
+        try {
+          // Compare-and-set: only one concurrent caller can retire the expired claim.
+          await this.prisma.whatsAppMessage.updateMany({
+            where: { id: existing.id, idempotencyKey: input.idempotencyKey },
+            data: { idempotencyKey: null },
+          });
+        } catch (err) {
+          return unavailable('retire', err);
+        }
+        continue;
+      }
+
+      this.logger.warn(
+        `WhatsApp ${input.messageType} suppressed: identical message already ${existing.status} (record ${existing.id})`,
+      );
+      this.events.push({
+        kind: 'INFO',
+        summary: `Suppressed duplicate ${input.messageType} to ${maskPhone(input.to)}`,
+        detail: { recordId: existing.id, status: existing.status },
+      });
+      return {
+        result: {
+          // Only a message Meta confirmed counts as handed to Meta; an in-flight/unconfirmed one does not.
+          ok: verdict === 'confirmed_duplicate',
+          messageId: existing.whatsappMessageId ?? null,
+          recordId: existing.id,
+          outcome: 'duplicate' as SendOutcome,
+        },
+      };
+    }
+    return unavailable('contention', new Error('claim contention'));
   }
 
   private async sendAndPersist(input: {
@@ -754,7 +940,7 @@ export class WhatsAppService {
       return {
         ok: false as const,
         messageId: null,
-        recordId: rejected.id,
+        recordId: rejected.id as string | null,
         error,
         outcome: 'rejected' as SendOutcome,
       };
@@ -763,71 +949,89 @@ export class WhatsAppService {
     const payloadJson = payloadForStorage(input.payload);
 
     // Idempotency: a retried task, a double click or a lost response must not message the candidate twice.
-    if (interviewFk || input.messageType === 'job_invite') {
-      const earlier = await this.findRecentDuplicate({
-        to: input.to,
-        interviewId: interviewFk,
-        messageType: input.messageType,
-        payloadJson,
-      });
-      if (earlier) {
-        this.logger.warn(
-          `WhatsApp ${input.messageType} suppressed: identical message already ${earlier.status} (record ${earlier.id})`,
-        );
-        this.events.push({
-          kind: 'INFO',
-          summary: `Suppressed duplicate ${input.messageType} to ${input.to}`,
-          detail: { recordId: earlier.id, status: earlier.status },
-        });
-        return {
-          // Only a message Meta confirmed counts as delivered-to-Meta; an unconfirmed (QUEUED) one does not.
-          ok: earlier.status !== 'QUEUED',
-          messageId: earlier.whatsappMessageId ?? null,
-          recordId: earlier.id,
-          outcome: 'duplicate' as SendOutcome,
-        };
-      }
-    }
+    // Interview messages and job invites are de-duplicated; ad-hoc admin/test sends are not.
+    const idempotencyKey =
+      interviewFk || input.messageType === 'job_invite'
+        ? idempotencyKeyFor({
+            to: input.to,
+            messageType: input.messageType,
+            interviewId: interviewFk,
+            candidateId: input.candidateId ?? null,
+            payloadJson,
+          })
+        : null;
 
-    const record = await this.prisma.whatsAppMessage.create({
-      data: {
-        candidateId: input.candidateId || null,
-        interviewId: interviewFk,
-        toPhone: input.to,
-        fromPhone: businessPhone,
+    let record: { id: string };
+    if (idempotencyKey) {
+      const claim = await this.claimOutbound({
+        to: input.to,
+        candidateId: input.candidateId,
+        interviewFk,
         messageType: input.messageType,
         templateName: input.templateName,
-        direction: 'OUTBOUND',
-        status: 'QUEUED',
         payloadJson,
-      },
-    });
+        idempotencyKey,
+        fromPhone: businessPhone,
+      });
+      if ('result' in claim) return claim.result as typeof claim.result & { ok: boolean };
+      record = claim.record;
+    } else {
+      record = await this.prisma.whatsAppMessage.create({
+        data: {
+          candidateId: input.candidateId || null,
+          interviewId: interviewFk,
+          toPhone: input.to,
+          fromPhone: businessPhone,
+          messageType: input.messageType,
+          templateName: input.templateName,
+          direction: 'OUTBOUND',
+          status: 'QUEUED',
+          payloadJson,
+        },
+      });
+    }
 
-    const result = await this.graphPost(
-      `/${this.config.get<string>('WHATSAPP_PHONE_NUMBER_ID')}/messages`,
-      input.payload,
-    );
+    // From here on the claim is held. `graphRequest` never throws, but if anything unexpected does,
+    // the outcome is unknown — treat it exactly like a timeout (claim kept, nothing else sent).
+    let result: Awaited<ReturnType<WhatsAppService['graphPost']>>;
+    try {
+      result = await this.graphPost(
+        `/${this.config.get<string>('WHATSAPP_PHONE_NUMBER_ID')}/messages`,
+        input.payload,
+      );
+    } catch (err) {
+      result = {
+        ok: false,
+        ambiguous: true,
+        data: { error: { message: err instanceof Error ? err.constructor.name : 'send error' } },
+      };
+    }
 
     if (!result.ok) {
       const ambiguous = Boolean((result as { ambiguous?: boolean }).ambiguous);
-      await this.prisma.whatsAppMessage.update({
-        where: { id: record.id },
-        data: {
-          // Ambiguous = Meta may have accepted it. Leave it QUEUED (not FAILED) so a retry within the
-          // de-duplication window does not send it again; a definite rejection is FAILED and retryable.
-          status: ambiguous ? 'QUEUED' : 'FAILED',
-          errorJson: JSON.stringify(ambiguous ? { ambiguous: true, ...result.data } : result.data),
-        },
-      });
+      try {
+        await this.prisma.whatsAppMessage.update({
+          where: { id: record.id },
+          data: ambiguous
+            ? // Meta may have accepted it: leave it QUEUED and KEEP the key (see whatsapp-idempotency.util.ts).
+              { errorJson: JSON.stringify({ ambiguous: true, ...result.data }) }
+            : // A definite refusal: nothing was sent, so release the key and let a corrected retry through.
+              { status: 'FAILED', errorJson: JSON.stringify(result.data), idempotencyKey: null },
+        });
+      } catch (err) {
+        this.logger.error(
+          `WhatsApp ${input.messageType} outcome could not be recorded (${err instanceof Error ? err.constructor.name : 'error'}); claim stays held`,
+        );
+      }
       this.events.push({
         kind: 'MESSAGE_FAILED',
-        summary: `${ambiguous ? 'Unconfirmed' : 'Failed'} ${input.messageType} to ${input.to}`,
+        summary: `${ambiguous ? 'Unconfirmed' : 'Failed'} ${input.messageType} to ${maskPhone(input.to)}`,
         detail: result.data,
       });
       return {
         ok: false as const,
         messageId: null,
-        recordId: record.id,
+        recordId: record.id as string | null,
         error: result.data,
         outcome: (ambiguous ? 'ambiguous' : 'rejected') as SendOutcome,
       };
@@ -835,53 +1039,62 @@ export class WhatsAppService {
 
     const wamid =
       (result.data as { messages?: Array<{ id?: string }> })?.messages?.[0]?.id || null;
-    await this.prisma.whatsAppMessage.update({
-      where: { id: record.id },
-      data: {
-        status: 'SENT',
-        whatsappMessageId: wamid,
-        sentAt: new Date(),
-      },
-    });
+    try {
+      await this.prisma.whatsAppMessage.update({
+        where: { id: record.id },
+        data: {
+          status: 'SENT',
+          whatsappMessageId: wamid,
+          sentAt: new Date(),
+        },
+      });
+    } catch (err) {
+      // Meta HAS accepted the message. Reporting a failure would invite a retry (a second message),
+      // so report acceptance; the row stays QUEUED with its key held, which also blocks any retry.
+      this.logger.error(
+        `WhatsApp ${input.messageType} accepted by Meta but the record could not be updated (${err instanceof Error ? err.constructor.name : 'error'})`,
+      );
+    }
     this.events.push({
       kind: 'MESSAGE_SENT',
-      summary: `Sent ${input.messageType} to ${input.to}`,
+      summary: `Accepted ${input.messageType} for ${maskPhone(input.to)}`,
       detail: { wamid, recordId: record.id, interviewId: input.interviewId },
     });
     return {
       ok: true as const,
       messageId: wamid,
-      recordId: record.id,
+      recordId: record.id as string | null,
       data: result.data,
       outcome: 'accepted' as SendOutcome,
     };
   }
 
-  /** An identical, not-failed outbound message to the same number in the last 30 minutes. */
-  private async findRecentDuplicate(input: {
-    to: string;
-    interviewId: string | null;
-    messageType: string;
-    payloadJson: string;
-  }) {
-    try {
-      return await this.prisma.whatsAppMessage.findFirst({
-        where: {
-          direction: 'OUTBOUND',
-          toPhone: input.to,
-          messageType: input.messageType,
-          payloadJson: input.payloadJson,
-          status: { not: 'FAILED' },
-          createdAt: { gte: new Date(Date.now() - DEDUPE_WINDOW_MS) },
-          ...(input.interviewId ? { interviewId: input.interviewId } : {}),
-        },
-        orderBy: { createdAt: 'desc' },
-        select: { id: true, status: true, whatsappMessageId: true },
-      });
-    } catch (err) {
-      this.logger.warn(`Duplicate lookup failed: ${err instanceof Error ? err.message : String(err)}`);
-      return null;
-    }
+  private readonly templateUrlCache = new Map<string, { verdict: TemplateUrlVerdict; expiresAt: number }>();
+
+  /**
+   * Is the approved template's URL button pointed at this environment's website? Reads the template
+   * from Meta (cached 10 min when verified, 1 min otherwise). FAILS CLOSED: a lookup error, a missing
+   * business-account id or an unreadable definition all mean "not verified". Set
+   * WHATSAPP_VERIFY_TEMPLATE_URLS=false to switch the check off (not recommended in production).
+   */
+  async verifyTemplateUrlTarget(templateName: string, languageCode?: string): Promise<TemplateUrlVerdict> {
+    if (this.config.get<string>('WHATSAPP_VERIFY_TEMPLATE_URLS') === 'false') return { ok: true };
+    const language = languageCode || this.config.get<string>('WHATSAPP_TEMPLATE_LANGUAGE', 'en');
+    const expectedPrefix = candidateRescheduleUrl(this.config, '');
+    const cacheKey = `${templateName}|${language}|${expectedPrefix}`;
+    const cached = this.templateUrlCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.verdict;
+    const remember = (verdict: TemplateUrlVerdict) => {
+      this.templateUrlCache.set(cacheKey, { verdict, expiresAt: Date.now() + (verdict.ok ? 600_000 : 60_000) });
+      return verdict;
+    };
+    const wabaId = this.config.get<string>('WHATSAPP_BUSINESS_ACCOUNT_ID');
+    if (!wabaId) return remember({ ok: false, reason: 'verification_not_configured' });
+    const result = await this.graphGet(
+      `/${wabaId}/message_templates?name=${encodeURIComponent(templateName)}&fields=name,status,language,components&limit=50`,
+    );
+    if (!result.ok) return remember({ ok: false, reason: 'lookup_failed' });
+    return remember(judgeTemplateUrl((result.data as { data?: unknown }).data, { name: templateName, language, expectedPrefix }));
   }
 
   private async graphGet(path: string) {

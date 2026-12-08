@@ -968,6 +968,10 @@ model WhatsAppMessage {
   messageType        String                   @map("message_type")
   templateName       String?                  @map("template_name")
   whatsappMessageId  String?                  @unique @map("whatsapp_message_id")
+  /// Logical identity of an outbound message (sha-256 of recipient + type + interview + payload).
+  /// UNIQUE, so the database — not application code — decides which concurrent request may send.
+  /// NULL = not de-duplicated, or released (definite Meta refusal, or the hold window has passed).
+  idempotencyKey     String?                  @unique @map("idempotency_key")
   direction          WhatsAppMessageDirection
   status             WhatsAppDeliveryStatus   @default(QUEUED)
   payloadJson        String?                  @map("payload_json") @db.Text

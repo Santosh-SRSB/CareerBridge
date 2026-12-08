@@ -600,7 +600,7 @@ describe('Interview invitation carries the job employer’s company as {{5}}', (
 
   it('admin test invitation also sends the fifth variable', async () => {
     const wa = waService();
-    const admin = new WhatsAppAdminController(wa, {} as any, {} as any, {} as any);
+    const admin = new WhatsAppAdminController(wa, {} as any, {} as any, {} as any, { get: () => undefined } as any);
     const base = { candidateName: 'Harsh', to: PHONE, jobTitle: 'Backend Developer', interviewDate: '2026-10-10', interviewTime: '5:00 PM' };
     await admin.sendInvitation({ ...base, companyName: 'SRSB Workforce Solutions' } as any);
     await admin.sendInvitation(base as any);

@@ -72,6 +72,7 @@ import {
   REPORT_EMPTY_VALUE,
 } from './candidate-report-fields';
 import { adminStatusAuditAction, toAdminStatusResult, toUserStatusResult } from './admin-status';
+import { deriveDeliveryState } from '../whatsapp/whatsapp-delivery.util';
 import {
   bucketFor,
   JOB_POSTING_PROVIDER_REF_PREFIX,
@@ -942,6 +943,7 @@ export class AdminService {
       notifications: whatsapp.map((m) => ({
         id: m.id,
         status: m.status,
+        deliveryState: deriveDeliveryState(m),
         direction: m.direction,
         template: m.templateName,
         to: m.toPhone,
@@ -2131,6 +2133,8 @@ export class AdminService {
       return {
         windowDays,
         sent: sentOk,
+        /** Additive: accepted by Meta with no delivery receipt (yet). `sent` above includes these. */
+        accepted: count('SENT'),
         delivered,
         read: count('READ'),
         failed: failedCount,
@@ -2211,6 +2215,8 @@ export class AdminService {
       whatsapp: whatsapp.map((m) => ({
         id: m.id,
         status: m.status,
+        /** Additive: the precise meaning of `status` (stored SENT = ACCEPTED by Meta, not delivered). */
+        deliveryState: deriveDeliveryState(m),
         direction: m.direction,
         to: m.toPhone,
         from: m.fromPhone,

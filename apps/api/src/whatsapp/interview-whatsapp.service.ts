@@ -37,7 +37,12 @@ export class InterviewWhatsAppService {
     );
   }
 
-  async sendInvitationNow(interviewId: string, kind: InvitationKind = 'initial') {
+  /**
+   * `retryPending`: the caller (the Cloud Tasks handler) will run this again if the send answers
+   * `unavailable` (duplicate protection could not be established, nothing was sent). In that case the
+   * interview is NOT marked INVITE_FAILED yet — only once retries are exhausted (retryPending=false).
+   */
+  async sendInvitationNow(interviewId: string, kind: InvitationKind = 'initial', options: { retryPending?: boolean } = {}) {
     const interview = await this.prisma.employerInterview.findUnique({
       where: { id: interviewId },
       include: {
@@ -92,14 +97,20 @@ export class InterviewWhatsAppService {
       timeZone: interview.timezone,
     });
 
-    await this.prisma.employerInterview.update({
-      where: { id: interviewId },
-      data: {
-        whatsappStatus: sent.ok
-          ? kind === 'reschedule' ? 'RESCHEDULE_INVITE_SENT' : 'INVITE_SENT'
-          : kind === 'reschedule' ? 'RESCHEDULE_INVITE_FAILED' : 'INVITE_FAILED',
-      },
-    });
+    // A duplicate or an unconfirmed send says nothing new: the earlier send may well have gone out, so
+    // it must not be relabelled as FAILED. Only a definite outcome updates the interview.
+    const outcome = (sent as { outcome?: string }).outcome;
+    const retryFollows = options.retryPending === true && outcome === 'unavailable';
+    if (outcome !== 'duplicate' && outcome !== 'ambiguous' && !retryFollows) {
+      await this.prisma.employerInterview.update({
+        where: { id: interviewId },
+        data: {
+          whatsappStatus: sent.ok
+            ? kind === 'reschedule' ? 'RESCHEDULE_INVITE_SENT' : 'INVITE_SENT'
+            : kind === 'reschedule' ? 'RESCHEDULE_INVITE_FAILED' : 'INVITE_FAILED',
+        },
+      });
+    }
 
     // Reminders are scheduled only after CONFIRM (not on invitation) — see scheduleReminders.
     if (sent.ok && kind === 'initial') {
