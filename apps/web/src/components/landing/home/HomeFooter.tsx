@@ -17,7 +17,7 @@ const COLUMNS: { title: string; links: FooterLink[] }[] = [
   {
     title: "Candidate",
     links: [
-      { href: "/jobs", label: "Find Jobs" },
+      { href: "/register?role=candidate", label: "Find Jobs" },
       { href: "/jobs-in-bangalore", label: "Jobs in Bangalore" },
       { href: "/welcome#features", label: "Candidate Features", featuresOf: "candidate" },
       { href: "/courses", label: "Skill Courses" },
