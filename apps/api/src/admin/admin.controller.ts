@@ -110,6 +110,28 @@ class GrantEmployerSubscriptionDto {
   @Min(1)
   @Max(730)
   durationDays?: number;
+
+  /** Optional entitlement overrides (Enterprise custom grants). 0 jobs = unlimited. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100000)
+  activeJobLimit?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  loginSeats?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100000)
+  candidateViewCredits?: number;
 }
 
 class CreateEnterpriseOfferDto {
@@ -347,7 +369,11 @@ export class AdminController {
     @Param('id') id: string,
     @Body() dto: GrantEmployerSubscriptionDto,
   ) {
-    return this.admin.grantEmployerSubscription(user.id, id, dto.planId, dto.durationDays);
+    return this.admin.grantEmployerSubscription(user.id, id, dto.planId, dto.durationDays, {
+      activeJobLimit: dto.activeJobLimit,
+      loginSeats: dto.loginSeats,
+      candidateViewCredits: dto.candidateViewCredits,
+    });
   }
 
   @Post('employers/:id/enterprise-offers')

@@ -576,13 +576,34 @@ export function DetailPanel({
                     setGrantMsg('');
                     try {
                       const days = Number(grantDays);
+                      const enterpriseOverrides =
+                        grantPlan === 'enterprise'
+                          ? {
+                              activeJobLimit:
+                                offerJobs.trim() === ''
+                                  ? 0
+                                  : Math.max(0, Math.trunc(Number(offerJobs) || 0)),
+                              loginSeats: Math.max(1, Math.trunc(Number(offerSeats) || 10)),
+                              candidateViewCredits: Math.max(
+                                0,
+                                Math.trunc(Number(offerViews) || 5000),
+                              ),
+                            }
+                          : undefined;
                       await grantAdminEmployerSubscription(
                         employerId,
                         grantPlan,
                         Number.isFinite(days) && days > 0 ? days : undefined,
+                        enterpriseOverrides,
                       );
+                      const jobLabel =
+                        grantPlan === 'enterprise'
+                          ? enterpriseOverrides!.activeJobLimit === 0
+                            ? 'unlimited jobs'
+                            : `${enterpriseOverrides!.activeJobLimit} jobs`
+                          : 'catalogue limits';
                       setGrantMsg(
-                        `${grantPlan} granted without payment (${Number.isFinite(days) && days > 0 ? days : 30} days). Employer can use this plan immediately.`,
+                        `${grantPlan} granted without payment (${Number.isFinite(days) && days > 0 ? days : 30} days, ${jobLabel}). Employer can use this plan immediately.`,
                       );
                     } catch (err) {
                       setGrantMsg(userFacingError(err, 'grant subscription'));
@@ -632,13 +653,20 @@ export function DetailPanel({
                   Suspend
                 </button>
               </div>
-              <p className="sa-muted mt-2 text-[11px] font-semibold uppercase tracking-wide">Enterprise offer</p>
+              <p className="sa-muted mt-2 text-[11px] font-semibold uppercase tracking-wide">
+                Enterprise custom limits
+              </p>
+              <p className="sa-muted text-[11px] leading-snug">
+                Use these fields with Grant plan = Enterprise + Grant (no payment) to activate immediately.
+                Create Enterprise offer only prepares a paid checkout — it does not raise the job limit by
+                itself.
+              </p>
               <div className="grid grid-cols-2 gap-2">
                 <input
                   className="sa-input text-sm"
                   type="number"
                   min={1}
-                  placeholder="Amount ₹"
+                  placeholder="Amount ₹ (paid offer only)"
                   value={offerAmountInr}
                   onChange={(e) => setOfferAmountInr(e.target.value)}
                 />
@@ -675,33 +703,66 @@ export function DetailPanel({
                   onChange={(e) => setOfferViews(e.target.value)}
                 />
               </div>
-              <button
-                type="button"
-                className="sa-btn sa-btn--solid min-h-9 px-3 text-xs"
-                disabled={offerBusy}
-                onClick={async () => {
-                  setOfferBusy(true);
-                  setGrantMsg('');
-                  try {
-                    const amountInr = Number(offerAmountInr);
-                    await createAdminEnterpriseOffer(employerId, {
-                      amountPaise: Math.round(amountInr * 100),
-                      durationDays: Number(offerDays) || 90,
-                      activeJobLimit: offerJobs.trim() === '' ? 0 : Math.max(0, Math.trunc(Number(offerJobs) || 0)),
-                      loginSeats: Number(offerSeats) || 10,
-                      candidateViewCredits: Number(offerViews) || 5000,
-                      validDays: 30,
-                    });
-                    setGrantMsg('Enterprise offer created — employer notified.');
-                  } catch (err) {
-                    setGrantMsg(userFacingError(err, 'create enterprise offer'));
-                  } finally {
-                    setOfferBusy(false);
-                  }
-                }}
-              >
-                Create Enterprise offer
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="sa-btn sa-btn--solid min-h-9 px-3 text-xs"
+                  disabled={offerBusy || grantBusy}
+                  onClick={async () => {
+                    setOfferBusy(true);
+                    setGrantMsg('');
+                    try {
+                      const days = Math.max(1, Math.trunc(Number(offerDays) || 365));
+                      const jobs =
+                        offerJobs.trim() === '' ? 0 : Math.max(0, Math.trunc(Number(offerJobs) || 0));
+                      await grantAdminEmployerSubscription(employerId, 'enterprise', days, {
+                        activeJobLimit: jobs,
+                        loginSeats: Math.max(1, Math.trunc(Number(offerSeats) || 10)),
+                        candidateViewCredits: Math.max(0, Math.trunc(Number(offerViews) || 5000)),
+                      });
+                      setGrantMsg(
+                        `Enterprise granted without payment (${days} days, ${jobs === 0 ? 'unlimited' : jobs} jobs). Employer can post immediately.`,
+                      );
+                    } catch (err) {
+                      setGrantMsg(userFacingError(err, 'grant enterprise'));
+                    } finally {
+                      setOfferBusy(false);
+                    }
+                  }}
+                >
+                  Grant Enterprise now (no payment)
+                </button>
+                <button
+                  type="button"
+                  className="sa-btn sa-btn--line min-h-9 px-3 text-xs"
+                  disabled={offerBusy}
+                  onClick={async () => {
+                    setOfferBusy(true);
+                    setGrantMsg('');
+                    try {
+                      const amountInr = Number(offerAmountInr);
+                      await createAdminEnterpriseOffer(employerId, {
+                        amountPaise: Math.round(amountInr * 100),
+                        durationDays: Number(offerDays) || 90,
+                        activeJobLimit:
+                          offerJobs.trim() === '' ? 0 : Math.max(0, Math.trunc(Number(offerJobs) || 0)),
+                        loginSeats: Number(offerSeats) || 10,
+                        candidateViewCredits: Number(offerViews) || 5000,
+                        validDays: 30,
+                      });
+                      setGrantMsg(
+                        'Paid Enterprise offer created — employer must checkout on Billing to activate. Job limit is unchanged until payment.',
+                      );
+                    } catch (err) {
+                      setGrantMsg(userFacingError(err, 'create enterprise offer'));
+                    } finally {
+                      setOfferBusy(false);
+                    }
+                  }}
+                >
+                  Create paid Enterprise offer
+                </button>
+              </div>
               {grantMsg ? <p className="sa-muted text-xs">{grantMsg}</p> : null}
             </div>
           </Section>

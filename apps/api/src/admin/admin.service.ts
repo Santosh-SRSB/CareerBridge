@@ -1039,6 +1039,11 @@ export class AdminService {
     employerId: string,
     planIdRaw: EmployerSubscriptionPlanId,
     durationDays?: number,
+    overrides?: {
+      activeJobLimit?: number;
+      loginSeats?: number;
+      candidateViewCredits?: number;
+    },
   ) {
     const employer = await this.prisma.employer.findUnique({ where: { id: employerId } });
     if (!employer) {
@@ -1057,11 +1062,23 @@ export class AdminService {
     }
     const startsAt = new Date();
     const endsAt = new Date(startsAt.getTime() + days * 24 * 60 * 60 * 1000);
+    const activeJobLimit =
+      typeof overrides?.activeJobLimit === 'number' && Number.isFinite(overrides.activeJobLimit)
+        ? Math.max(0, Math.trunc(overrides.activeJobLimit))
+        : (plan.activeJobLimit ?? 0);
+    const loginSeats =
+      typeof overrides?.loginSeats === 'number' && Number.isFinite(overrides.loginSeats)
+        ? Math.max(1, Math.trunc(overrides.loginSeats))
+        : (plan.loginSeats ?? null);
+    const candidateViewCredits =
+      typeof overrides?.candidateViewCredits === 'number' && Number.isFinite(overrides.candidateViewCredits)
+        ? Math.max(0, Math.trunc(overrides.candidateViewCredits))
+        : (plan.candidateViewCredits ?? 0);
     // null catalogue limits (Enterprise) → 0 = unlimited for job/view helpers
     const entitlementsJson = JSON.stringify({
-      activeJobLimit: plan.activeJobLimit ?? 0,
-      loginSeats: plan.loginSeats ?? null,
-      candidateViewCredits: plan.candidateViewCredits ?? 0,
+      activeJobLimit,
+      loginSeats,
+      candidateViewCredits,
       ...plan.entitlements,
     });
     await this.prisma.employerSubscription.updateMany({
@@ -1090,6 +1107,9 @@ export class AdminService {
         endsAt: endsAt.toISOString(),
         subscriptionId: row.id,
         withoutPayment: true,
+        activeJobLimit,
+        loginSeats,
+        candidateViewCredits,
       },
     });
     return {
@@ -1100,6 +1120,9 @@ export class AdminService {
       endsAt: endsAt.toISOString(),
       subscriptionId: row.id,
       withoutPayment: true as const,
+      activeJobLimit,
+      loginSeats,
+      candidateViewCredits,
     };
   }
 

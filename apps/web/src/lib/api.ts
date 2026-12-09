@@ -1994,6 +1994,11 @@ export async function grantAdminEmployerSubscription(
   employerId: string,
   planId: 'starter' | 'growth' | 'business' | 'enterprise',
   durationDays?: number,
+  entitlements?: {
+    activeJobLimit?: number;
+    loginSeats?: number;
+    candidateViewCredits?: number;
+  },
 ) {
   return request<{
     ok: true;
@@ -2002,9 +2007,20 @@ export async function grantAdminEmployerSubscription(
     startsAt: string;
     endsAt: string;
     subscriptionId: string;
+    activeJobLimit?: number;
+    loginSeats?: number | null;
+    candidateViewCredits?: number;
   }>(`/admin/employers/${employerId}/subscription`, {
     method: 'POST',
-    body: JSON.stringify({ planId, ...(durationDays != null ? { durationDays } : {}) }),
+    body: JSON.stringify({
+      planId,
+      ...(durationDays != null ? { durationDays } : {}),
+      ...(entitlements?.activeJobLimit != null ? { activeJobLimit: entitlements.activeJobLimit } : {}),
+      ...(entitlements?.loginSeats != null ? { loginSeats: entitlements.loginSeats } : {}),
+      ...(entitlements?.candidateViewCredits != null
+        ? { candidateViewCredits: entitlements.candidateViewCredits }
+        : {}),
+    }),
   });
 }
 
