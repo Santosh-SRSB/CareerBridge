@@ -100,7 +100,7 @@ export function JobDetailClient({ jobId, initialJob, unavailable = false }: JobD
   async function onApply() {
     if (!job) return;
     if (!getStoredUser()) {
-      router.push(`/login?role=candidate&next=${encodeURIComponent(`/jobs/${job.id}`)}`);
+      router.push(`/register?role=candidate&next=${encodeURIComponent(`/jobs/${job.id}`)}`);
       return;
     }
     setApplying(true);

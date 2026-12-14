@@ -9,6 +9,7 @@ import { submitApplication, fetchJobDetails } from '@/lib/candidate-marketplace-
 import { CandidateAppShell } from '@/components/CandidateAppShell';
 import { Button } from '@/components/ui/Button';
 import { trackGa4Event, trackGoogleAdsConversion } from '@/lib/gtag';
+import { getStoredUser } from '@/lib/session';
 
 export default function ApplyPage() {
   const params = useParams<{ id: string }>();
@@ -20,6 +21,12 @@ export default function ApplyPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (!getStoredUser()) {
+      router.replace(
+        `/register?role=candidate&next=${encodeURIComponent(`/jobs/${params.id}/apply`)}`,
+      );
+      return;
+    }
     Promise.all([fetchJobDetails(params.id), listResumes().catch(() => [])])
       .then(([nextJob, nextResumes]) => {
         setJob(nextJob);
@@ -27,7 +34,7 @@ export default function ApplyPage() {
         setResumeId(nextResumes[0]?.id || '');
       })
       .catch(() => setError('This job is no longer available.'));
-  }, [params.id]);
+  }, [params.id, router]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();

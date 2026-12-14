@@ -1119,7 +1119,14 @@ function JobsSearchContent() {
                                 Applied
                               </button>
                             ) : (
-                              <Link href={`/jobs/${job.id}/apply`} className="jb-btn jb-btn--sm">
+                              <Link
+                                href={
+                                  getStoredUser()
+                                    ? `/jobs/${job.id}/apply`
+                                    : `/register?role=candidate&next=${encodeURIComponent(`/jobs/${job.id}/apply`)}`
+                                }
+                                className="jb-btn jb-btn--sm"
+                              >
                                 Apply
                               </Link>
                             )}
