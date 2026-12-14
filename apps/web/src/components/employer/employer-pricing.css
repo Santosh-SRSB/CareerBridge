@@ -420,6 +420,14 @@
   opacity: 0;
   transform: translateX(-12px);
   transition: 0.5s;
+  min-width: 0;
+}
+
+.cb-price__features li > span:last-child {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .cb-price__card.is-in .cb-price__features li {
