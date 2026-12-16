@@ -48,7 +48,7 @@ describe('resolvePostOtpAuthAction', () => {
     assert.equal(action.session.user.onboardingCompleted, false);
   });
 
-  it('keeps employer registration on the existing sign-in-required path', () => {
+  it('sends new employers to login then plans after registration', () => {
     const action = resolvePostOtpAuthAction(
       { registered: true, signInRequired: true },
       'REGISTER',
@@ -56,7 +56,7 @@ describe('resolvePostOtpAuthAction', () => {
     );
     assert.deepEqual(action, {
       type: 'sign-in-required',
-      path: '/login?registered=1&role=employer',
+      path: `/login?registered=1&role=employer&next=${encodeURIComponent('/employer/payments/buy')}`,
     });
     assert.equal(isAuthSession({ registered: true, signInRequired: true }), false);
   });

@@ -134,6 +134,8 @@ export type RegistrationDraft = {
   accountType?: 'CANDIDATE' | 'EMPLOYER';
   companyName?: string;
   industry?: string;
+  /** Employer registration: verified GSTIN (normalized). */
+  gstNumber?: string;
   /** Explicit consent for WhatsApp interview notifications. */
   whatsappOptIn?: boolean;
 };
@@ -152,6 +154,8 @@ export type RequestOtpPayload = {
   accountType?: 'CANDIDATE' | 'EMPLOYER';
   companyName?: string;
   industry?: string;
+  /** Employer registration: verified GSTIN. */
+  gstNumber?: string;
   whatsappOptIn?: boolean;
   /** Registration only: the earlier OTP request this one replaces (e.g. after "Change mobile number"). */
   replacesRequestId?: string;

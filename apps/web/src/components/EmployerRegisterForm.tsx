@@ -5,9 +5,9 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { PhoneField } from '@/components/PhoneField';
 import { AuthField, authFieldDescribedBy } from '@/components/auth/AuthField';
-import { BuildingIcon, EyeIcon, LockIcon, MailIcon, MapPinIcon, PhoneIcon, UserIcon } from '@/components/auth/AuthIcons';
+import { BuildingIcon, EyeIcon, LockIcon, MailIcon, PhoneIcon, UserIcon } from '@/components/auth/AuthIcons';
 import { COUNTRIES, DEFAULT_COUNTRY, toE164 } from '@/lib/phone';
-import { requestOtp } from '@/lib/api';
+import { requestOtp, verifyGstin } from '@/lib/api';
 import { saveOtpFlow } from '@/lib/otp-flow';
 import { clearPendingPassword, getPendingPassword, setPendingPassword } from '@/lib/pending-password';
 import { clearRegistrationDraft, loadRegistrationDraft, saveRegistrationDraft } from '@/lib/registration-draft';
@@ -15,6 +15,7 @@ import { authErrorMessage } from '@/lib/auth-errors';
 import {
   COMPANY_NAME_MAX,
   hasRegistrationErrors,
+  normalizeBusinessIdentifier,
   REGISTRATION_PASSWORD_HINT,
   validateEmployerRegistration,
   type EmployerRegistrationErrors,
@@ -25,31 +26,42 @@ import {
   isFirebaseConfigured,
   sendFirebaseOtp,
 } from '@/lib/firebase';
-import { LocationSearchSelect } from '@/components/auth/LocationSearchSelect';
 
 type Field = keyof EmployerRegistrationErrors;
 
 const FIELD_ORDER: Array<[Field, string]> = [
   ['yourName', 'emp-your-name'],
+  ['gstNumber', 'emp-gst-number'],
   ['companyName', 'emp-company-name'],
   ['workEmail', 'emp-work-email'],
   ['mobile', 'emp-mobile'],
-  ['location', 'emp-location'],
   ['password', 'emp-password'],
   ['confirmPassword', 'emp-confirm-password'],
   ['otpChannel', 'emp-otp-mobile'],
   ['terms', 'emp-terms'],
 ];
 
+function GstIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+      <rect x="4" y="5" width="16" height="14" rx="2" />
+      <path d="M8 9h8M8 13h5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function EmployerRegisterForm() {
   const router = useRouter();
   const [yourName, setYourName] = useState('');
+  const [gstNumber, setGstNumber] = useState('');
+  const [gstVerified, setGstVerified] = useState(false);
+  const [gstStatus, setGstStatus] = useState('');
+  const [verifyingGst, setVerifyingGst] = useState(false);
   const [companyName, setCompanyName] = useState('');
+  const [companyAutofilled, setCompanyAutofilled] = useState(false);
   const [workEmail, setWorkEmail] = useState('');
   const [dial, setDial] = useState<string>(DEFAULT_COUNTRY.dial);
   const [national, setNational] = useState('');
-  /** "State|City" option value. */
-  const [location, setLocation] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -74,7 +86,11 @@ export function EmployerRegisterForm() {
     setWorkEmail(draft.email);
     setDial(draft.dial || DEFAULT_COUNTRY.dial);
     setNational(draft.national);
-    setLocation(draft.location || '');
+    if (draft.gstNumber) {
+      setGstNumber(draft.gstNumber);
+      // Draft restore cannot prove a live verify; require Verify again before submit.
+      setGstVerified(false);
+    }
     setOtpChannel(draft.otpChannel);
     setAgreeTerms(draft.agreedToTerms);
     const pendingPassword = getPendingPassword();
@@ -93,11 +109,14 @@ export function EmployerRegisterForm() {
     clearPendingPassword();
     replacesRequestId.current = undefined;
     setYourName('');
+    setGstNumber('');
+    setGstVerified(false);
+    setGstStatus('');
     setCompanyName('');
+    setCompanyAutofilled(false);
     setWorkEmail('');
     setDial(DEFAULT_COUNTRY.dial);
     setNational('');
-    setLocation('');
     setPassword('');
     setConfirmPassword('');
     setOtpChannel(null);
@@ -109,15 +128,16 @@ export function EmployerRegisterForm() {
   }
 
   const country = COUNTRIES.find((item) => item.dial === dial) || DEFAULT_COUNTRY;
-  const [locationState = '', locationCity = ''] = location ? location.split('|') : [];
   const errors = validateEmployerRegistration({
     yourName,
     companyName,
     workEmail,
     national,
     mobileLength: country.maxLength,
-    state: locationState,
-    city: locationCity,
+    state: '',
+    city: '',
+    gstNumber,
+    gstVerified,
     password,
     confirmPassword,
     otpChannel,
@@ -126,6 +146,41 @@ export function EmployerRegisterForm() {
   const invalid = hasRegistrationErrors(errors);
   const shown = (field: Field) => (submitAttempted || touched[field] ? errors[field] : undefined);
   const touch = (field: Field) => setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
+
+  async function onVerifyGst() {
+    if (verifyingGst || loading) return;
+    setGstStatus('');
+    setGstVerified(false);
+    touch('gstNumber');
+    const gstin = normalizeBusinessIdentifier(gstNumber);
+    if (!gstin) {
+      setGstStatus('Enter your GSTIN.');
+      return;
+    }
+    setVerifyingGst(true);
+    try {
+      const result = await verifyGstin(gstin);
+      if (!result.verified || result.status !== 'ACTIVE') {
+        setGstVerified(false);
+        setGstStatus(result.message || 'This GSTIN could not be verified. Check the number and try again.');
+        return;
+      }
+      const tradeName = (result.trademark || result.tradeName || '').trim().replace(/\s+/g, ' ');
+      setGstNumber(gstin);
+      setGstVerified(true);
+      setGstStatus('GSTIN verified.');
+      if (tradeName.length >= 2) {
+        setCompanyName(tradeName.slice(0, COMPANY_NAME_MAX));
+        setCompanyAutofilled(true);
+        touch('companyName');
+      }
+    } catch (err) {
+      setGstVerified(false);
+      setGstStatus(err instanceof Error ? err.message : 'Unable to verify GSTIN right now. Please try again.');
+    } finally {
+      setVerifyingGst(false);
+    }
+  }
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -140,11 +195,7 @@ export function EmployerRegisterForm() {
     }
 
     const phone = toE164(dial, national);
-    const businessLocation = {
-      location: `${locationCity}, ${locationState}`,
-      city: locationCity,
-      state: locationState,
-    };
+    const gstin = normalizeBusinessIdentifier(gstNumber);
     setLoading(true);
     try {
       const result = await requestOtp({
@@ -155,7 +206,7 @@ export function EmployerRegisterForm() {
         email: workEmail.trim(),
         fullName: yourName.trim(),
         companyName: companyName.trim(),
-        ...businessLocation,
+        gstNumber: gstin,
         password,
         ...(replacesRequestId.current ? { replacesRequestId: replacesRequestId.current } : {}),
       });
@@ -175,7 +226,7 @@ export function EmployerRegisterForm() {
         email: workEmail,
         dial,
         national,
-        location,
+        gstNumber: gstin,
         otpChannel,
         agreedToTerms: agreeTerms,
         pendingRequestId: result.requestId,
@@ -193,7 +244,7 @@ export function EmployerRegisterForm() {
           phone,
           accountType: 'EMPLOYER',
           companyName: companyName.trim(),
-          ...businessLocation,
+          gstNumber: gstin,
         },
       });
       router.push('/verify-otp');
@@ -205,9 +256,13 @@ export function EmployerRegisterForm() {
   }
 
   const nameError = shown('yourName');
+  const gstError = (() => {
+    if (!(submitAttempted || touched.gstNumber)) return undefined;
+    if (gstStatus && !gstVerified) return gstStatus;
+    return errors.gstNumber;
+  })();
   const companyError = shown('companyName');
   const emailError = shown('workEmail');
-  const locationError = shown('location');
   const passwordError = shown('password');
   const confirmError = shown('confirmPassword');
   const otpError = shown('otpChannel');
@@ -242,11 +297,67 @@ export function EmployerRegisterForm() {
         </AuthField>
 
         <AuthField
+          id="emp-gst-number"
+          label="GST Number"
+          required
+          icon={<GstIcon />}
+          error={gstError}
+          hint={gstVerified ? 'GSTIN verified. Company name is filled from the GST record.' : 'Enter GSTIN and verify to auto-fill company name.'}
+        >
+          <div className="cb-auth-field__gst-row">
+            <input
+              id="emp-gst-number"
+              name="gstNumber"
+              required
+              aria-required
+              aria-invalid={gstError ? true : undefined}
+              aria-describedby={authFieldDescribedBy(
+                'emp-gst-number',
+                gstError,
+                gstVerified
+                  ? 'GSTIN verified. Company name is filled from the GST record.'
+                  : 'Enter GSTIN and verify to auto-fill company name.',
+              )}
+              autoComplete="off"
+              placeholder="29ABCDE1234F1Z5"
+              maxLength={15}
+              value={gstNumber}
+              onChange={(event) => {
+                const next = event.target.value.toUpperCase().replace(/\s+/g, '');
+                setGstNumber(next);
+                setGstVerified(false);
+                setGstStatus('');
+                if (companyAutofilled) {
+                  setCompanyName('');
+                  setCompanyAutofilled(false);
+                }
+              }}
+              onBlur={() => touch('gstNumber')}
+              className="cb-auth-field__input"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              block={false}
+              loading={verifyingGst}
+              loadingLabel="…"
+              disabled={verifyingGst || loading || !gstNumber.trim()}
+              onClick={() => void onVerifyGst()}
+              className="cb-auth-field__gst-verify"
+            >
+              {gstVerified ? 'Verified' : 'Verify'}
+            </Button>
+          </div>
+        </AuthField>
+
+        <AuthField
           id="emp-company-name"
           label="Company Name"
           required
           icon={<BuildingIcon />}
           error={companyError}
+          hint={companyAutofilled ? 'Auto-filled from GSTIN. You can edit if needed.' : undefined}
         >
           <input
             id="emp-company-name"
@@ -256,10 +367,13 @@ export function EmployerRegisterForm() {
             aria-invalid={companyError ? true : undefined}
             aria-describedby={authFieldDescribedBy('emp-company-name', companyError)}
             autoComplete="organization"
-            placeholder="Enter company name"
+            placeholder={gstVerified ? 'Auto-filled after verify' : 'Verify GSTIN to auto-fill'}
             maxLength={COMPANY_NAME_MAX + 1}
             value={companyName}
-            onChange={(event) => setCompanyName(event.target.value)}
+            onChange={(event) => {
+              setCompanyName(event.target.value);
+              setCompanyAutofilled(false);
+            }}
             onBlur={() => touch('companyName')}
             className="cb-auth-field__input"
           />
@@ -304,28 +418,6 @@ export function EmployerRegisterForm() {
               hint=""
             />
           </div>
-        </AuthField>
-
-        <AuthField
-          id="emp-location"
-          label="Business Location"
-          required
-          icon={<MapPinIcon />}
-          error={locationError}
-        >
-          <LocationSearchSelect
-            id="emp-location"
-            value={location}
-            required
-            aria-invalid={locationError ? true : undefined}
-            aria-describedby={authFieldDescribedBy('emp-location', locationError)}
-            onChange={(next) => {
-              setLocation(next);
-              touch('location');
-            }}
-            onBlur={() => touch('location')}
-            placeholder="Search your city…"
-          />
         </AuthField>
 
         <AuthField

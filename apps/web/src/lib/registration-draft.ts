@@ -19,6 +19,8 @@ export type RegistrationFormDraft = {
   whatsappOptIn?: boolean;
   /** Employer: company name as typed. */
   companyName?: string;
+  /** Employer: GSTIN entered on the registration form. */
+  gstNumber?: string;
   /** The OTP request a resubmission replaces, so the server stops accepting a code for the old number. */
   pendingRequestId?: string;
 };
@@ -54,6 +56,8 @@ export function sanitizeRegistrationDraft(input: unknown): RegistrationFormDraft
     draft.whatsappOptIn = raw.whatsappOptIn !== false;
   } else {
     draft.companyName = text(raw.companyName, 200);
+    const gst = text(raw.gstNumber, 15).toUpperCase().replace(/\s+/g, '');
+    if (gst) draft.gstNumber = gst;
   }
   const requestId = text(raw.pendingRequestId, 64);
   if (requestId) draft.pendingRequestId = requestId;

@@ -5,13 +5,21 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
   forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomInt, randomUUID } from 'crypto';
-import { ErrorCode, OTP_EXPIRED_MESSAGE, businessLocationError, registrationPasswordError } from '@careerbridge/shared';
+import {
+  ErrorCode,
+  OTP_EXPIRED_MESSAGE,
+  businessLocationError,
+  gstinFormatError,
+  normalizeBusinessIdentifier,
+  registrationPasswordError,
+} from '@careerbridge/shared';
 import { PrismaService } from '../prisma/prisma.service';
 import { FirebaseService } from './firebase.service';
 import { EmailService } from './email.service';
@@ -22,6 +30,7 @@ import { hashPassword, verifyPassword } from './password.util';
 import { requireJwtAccessSecret, requireJwtRefreshSecret } from './jwt-secrets';
 import { isSafeInlinePhoto } from '../candidates/profile-photo.util';
 import { ReferralsService } from '../referrals/referrals.service';
+import { PiiCryptoService } from '../common/crypto/pii-crypto.service';
 
 const OTP_TTL_SECONDS = 300;
 const MAX_VERIFY_ATTEMPTS = 5;
@@ -45,6 +54,7 @@ export class AuthService {
     private readonly email: EmailService,
     @Inject(forwardRef(() => ReferralsService))
     private readonly referrals: ReferralsService,
+    @Optional() private readonly pii?: PiiCryptoService,
   ) {}
 
   private isDeployedRuntime() {
@@ -55,6 +65,20 @@ export class AuthService {
   private isDevOtp() {
     if (this.isDeployedRuntime()) return false;
     return this.config.get('AUTH_DEV_OTP') === 'true';
+  }
+
+  /** Never store GSTIN plaintext; fail closed when encryption keys are missing. */
+  private encryptEmployerGstin(gstin: string) {
+    if (!this.pii?.isConfigured()) {
+      throw new HttpException(
+        {
+          code: ErrorCode.INTERNAL_ERROR,
+          message: 'Unable to complete employer registration right now. Please try again later.',
+        },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+    return this.pii.encrypt('employers.gst_number', gstin);
   }
 
   async requestOtp(dto: RequestOtpDto) {
@@ -181,15 +205,32 @@ export class AuthService {
       );
     }
 
-    const locationError =
-      dto.purpose === 'REGISTER' && dto.accountType === 'EMPLOYER'
-        ? businessLocationError(dto.state, dto.city)
-        : undefined;
-    if (locationError) {
-      throw new HttpException(
-        { code: ErrorCode.VALIDATION_ERROR, message: locationError },
-        HttpStatus.BAD_REQUEST,
-      );
+    // Business location is optional at employer registration (collected later when posting a job).
+    // If either state or city is sent, both must form a valid India pair.
+    if (
+      dto.purpose === 'REGISTER' &&
+      dto.accountType === 'EMPLOYER' &&
+      ((dto.state || '').trim() || (dto.city || '').trim())
+    ) {
+      const locationError = businessLocationError(dto.state, dto.city);
+      if (locationError) {
+        throw new HttpException(
+          { code: ErrorCode.VALIDATION_ERROR, message: locationError },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
+    }
+
+    let normalizedGstin: string | undefined;
+    if (dto.purpose === 'REGISTER' && dto.accountType === 'EMPLOYER') {
+      normalizedGstin = normalizeBusinessIdentifier(dto.gstNumber);
+      const gstError = gstinFormatError(normalizedGstin);
+      if (gstError) {
+        throw new HttpException(
+          { code: ErrorCode.VALIDATION_ERROR, message: gstError },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
     }
 
     const passwordRequired =
@@ -241,6 +282,7 @@ export class AuthService {
                 accountType,
                 companyName: dto.companyName?.trim(),
                 industry: dto.industry?.trim(),
+                gstNumber: normalizedGstin,
                 whatsappOptIn: accountType === 'CANDIDATE' ? Boolean(dto.whatsappOptIn) : false,
                 referralCode:
                   accountType === 'CANDIDATE' && dto.referralCode
@@ -492,6 +534,11 @@ export class AuthService {
                       industry: registration?.industry || null,
                       city: registration?.city || registration?.location || null,
                       state: stateName,
+                      ...(registration?.gstNumber
+                        ? {
+                            gstNumber: this.encryptEmployerGstin(registration.gstNumber),
+                          }
+                        : {}),
                     },
                   },
                 }
@@ -1104,6 +1151,7 @@ function parseRegistration(payloadJson?: string | null) {
       accountType?: 'CANDIDATE' | 'EMPLOYER';
       companyName?: string;
       industry?: string;
+      gstNumber?: string;
       whatsappOptIn?: boolean;
       referralCode?: string;
     };

@@ -1,4 +1,5 @@
 import { registrationPasswordError } from './auth';
+import { gstinFormatError, normalizeBusinessIdentifier } from './business-identifiers';
 import { CITIES_BY_STATE } from './india-locations';
 import { validateEmailAddress } from './validation';
 
@@ -76,6 +77,10 @@ export type EmployerRegistrationInput = {
   mobileLength: number;
   state: string;
   city: string;
+  /** Normalized or raw GSTIN; required for employer registration. */
+  gstNumber: string;
+  /** True only after a successful live/mock GST verify on the registration form. */
+  gstVerified: boolean;
   password: string;
   confirmPassword: string;
   otpChannel: RegistrationOtpChannel;
@@ -89,6 +94,7 @@ export type EmployerRegistrationErrors = Partial<
     | 'workEmail'
     | 'mobile'
     | 'location'
+    | 'gstNumber'
     | 'password'
     | 'confirmPassword'
     | 'otpChannel'
@@ -101,6 +107,10 @@ export function validateEmployerRegistration(input: EmployerRegistrationInput): 
   const errors: EmployerRegistrationErrors = {};
   const name = registrationNameError(input.yourName, 'Please enter a valid name');
   if (name) errors.yourName = name;
+  const gst = normalizeBusinessIdentifier(input.gstNumber);
+  const gstFormat = gstinFormatError(gst);
+  if (gstFormat) errors.gstNumber = gstFormat === 'Enter a GSTIN.' ? 'Enter your GSTIN.' : gstFormat;
+  else if (!input.gstVerified) errors.gstNumber = 'Verify your GSTIN before continuing.';
   const company = input.companyName.trim();
   if (!company) errors.companyName = 'Company name is required';
   else if (company.length < 2) errors.companyName = 'Company name must be at least 2 characters.';
@@ -115,8 +125,12 @@ export function validateEmployerRegistration(input: EmployerRegistrationInput): 
     `Please enter a valid ${input.mobileLength}-digit mobile number`,
   );
   if (mobile) errors.mobile = mobile;
-  const location = businessLocationError(input.state, input.city);
-  if (location) errors.location = location;
+  // Business location is optional at registration (collected later when posting jobs).
+  // If either state or city is provided, both must be a valid India pair.
+  if ((input.state || '').trim() || (input.city || '').trim()) {
+    const location = businessLocationError(input.state, input.city);
+    if (location) errors.location = location;
+  }
   const password = registrationPasswordError(input.password);
   if (password) errors.password = password;
   if (!input.confirmPassword) errors.confirmPassword = 'Please confirm your password.';

@@ -115,6 +115,10 @@ function harness(
     attributeRegistration: async () => null,
     ensureReferralCodeForCandidate: async () => ({ referralCode: 'CBTEST' }),
   };
+  const pii = {
+    isConfigured: () => true,
+    encrypt: (_field: string, plaintext: string) => `enc:${plaintext}`,
+  };
   const svc = new AuthService(
     prisma,
     jwt as any,
@@ -122,6 +126,7 @@ function harness(
     firebase as any,
     email as any,
     referrals as any,
+    pii as any,
   );
   return { svc, otpRequests, updateManyCalls, createdUsers, refreshTokens, sentOtps };
 }
@@ -204,23 +209,27 @@ describe('Registration "Change mobile number"', () => {
   });
 });
 
-describe('Employer registration business location', () => {
+describe('Employer registration business location and GSTIN', () => {
   const employerRegister = (extra: Row = {}) =>
     register({
       accountType: 'EMPLOYER',
       email: 'hr@acme.test',
       fullName: 'Priya Rao',
       companyName: 'Acme Pvt Ltd',
+      gstNumber: '27AAPFU0939F1ZV',
       location: 'Bengaluru, Karnataka',
       state: 'Karnataka',
       city: 'Bengaluru',
       ...extra,
     });
 
-  it('is required for an employer registration OTP; nothing is stored without it', async () => {
+  it('location is optional; partial/invalid location pairs are still rejected', async () => {
     const { svc, otpRequests } = harness();
+    await svc.requestOtp(
+      employerRegister({ location: undefined, state: undefined, city: undefined }),
+    );
+    assert.equal(otpRequests.length, 1);
     for (const extra of [
-      { location: undefined, state: undefined, city: undefined },
       { state: 'Karnataka', city: undefined },
       { state: 'Maharashtra', city: 'Bengaluru' },
     ]) {
@@ -229,6 +238,18 @@ describe('Employer registration business location', () => {
         return true;
       });
     }
+  });
+
+  it('requires a valid GSTIN for employer registration', async () => {
+    const { svc, otpRequests } = harness();
+    await assert.rejects(svc.requestOtp(employerRegister({ gstNumber: undefined })), (err) => {
+      assert.equal(errorCode(err), 'VALIDATION_ERROR');
+      return true;
+    });
+    await assert.rejects(svc.requestOtp(employerRegister({ gstNumber: 'NOTAGSTIN' })), (err) => {
+      assert.equal(errorCode(err), 'VALIDATION_ERROR');
+      return true;
+    });
     assert.equal(otpRequests.length, 0);
   });
 
@@ -237,7 +258,7 @@ describe('Employer registration business location', () => {
     await svc.requestOtp(register());
   });
 
-  it('the verified employer account is created with the business city and state', async () => {
+  it('the verified employer account is created with GSTIN and optional city/state', async () => {
     const { svc, createdUsers } = harness();
     const { requestId } = await svc.requestOtp(employerRegister());
     const result = await svc.verifyOtp({ requestId, otp: '123456' } as any);
@@ -246,6 +267,19 @@ describe('Employer registration business location', () => {
     assert.equal(employer.city, 'Bengaluru');
     assert.equal(employer.state, 'Karnataka');
     assert.equal(employer.companyName, 'Acme Pvt Ltd');
+    assert.equal(employer.gstNumber, 'enc:27AAPFU0939F1ZV');
+  });
+
+  it('employer registration without location still creates the account with GSTIN', async () => {
+    const { svc, createdUsers } = harness();
+    const { requestId } = await svc.requestOtp(
+      employerRegister({ location: undefined, state: undefined, city: undefined }),
+    );
+    await svc.verifyOtp({ requestId, otp: '123456' } as any);
+    const employer = createdUsers[0]?.employer?.create;
+    assert.equal(employer.city, null);
+    assert.equal(employer.state, null);
+    assert.equal(employer.gstNumber, 'enc:27AAPFU0939F1ZV');
   });
 });
 
@@ -328,6 +362,7 @@ describe('Candidate registration issues an authenticated session', () => {
         accountType: 'EMPLOYER',
         email: 'hr@acme.test',
         companyName: 'Acme Pvt Ltd',
+        gstNumber: '27AAPFU0939F1ZV',
         location: 'Bengaluru, Karnataka',
         state: 'Karnataka',
         city: 'Bengaluru',

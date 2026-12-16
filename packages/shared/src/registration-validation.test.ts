@@ -61,6 +61,8 @@ const employer = {
   mobileLength: 10,
   state: 'Karnataka',
   city: 'Bengaluru',
+  gstNumber: '27AAPFU0939F1ZV',
+  gstVerified: true,
   password: 'SecurePass@1',
   confirmPassword: 'SecurePass@1',
   otpChannel: 'EMAIL' as const,
@@ -104,13 +106,17 @@ test('employer field rules', () => {
   assert.equal(errors.password, 'Password must contain uppercase, number, and special character');
 });
 
-test('employer business location is required and the city must belong to the state', () => {
-  assert.equal(validateEmployerRegistration({ ...employer, state: '', city: '' }).location, 'Select your business location.');
-  assert.equal(validateEmployerRegistration({ ...employer, city: '' }).location, 'Select your business location.');
-  assert.equal(validateEmployerRegistration({ ...employer, city: 'Pune' }).location, 'Select a city from the list.');
-  assert.equal(validateEmployerRegistration({ ...employer, state: 'Atlantis', city: 'Bengaluru' }).location, 'Select a city from the list.');
-  assert.equal(validateEmployerRegistration({ ...employer, state: 'constructor', city: 'Bengaluru' }).location, 'Select a city from the list.');
-  assert.equal(validateEmployerRegistration({ ...employer, state: 'Maharashtra', city: 'Pune' }).location, undefined);
+test('employer business location is optional; when provided the city must belong to the state', () => {
+  assert.equal(validateEmployerRegistration({ ...employer, state: '', city: '', gstNumber: '27AAPFU0939F1ZV', gstVerified: true }).location, undefined);
+  assert.equal(validateEmployerRegistration({ ...employer, city: 'Pune', gstNumber: '27AAPFU0939F1ZV', gstVerified: true }).location, 'Select a city from the list.');
+  assert.equal(validateEmployerRegistration({ ...employer, state: 'Atlantis', city: 'Bengaluru', gstNumber: '27AAPFU0939F1ZV', gstVerified: true }).location, 'Select a city from the list.');
+  assert.equal(validateEmployerRegistration({ ...employer, state: 'Maharashtra', city: 'Pune', gstNumber: '27AAPFU0939F1ZV', gstVerified: true }).location, undefined);
+});
+
+test('employer GSTIN must be present and verified', () => {
+  assert.equal(validateEmployerRegistration({ ...employer, gstNumber: '', gstVerified: false }).gstNumber, 'Enter your GSTIN.');
+  assert.equal(validateEmployerRegistration({ ...employer, gstNumber: '27AAPFU0939F1ZV', gstVerified: false }).gstNumber, 'Verify your GSTIN before continuing.');
+  assert.equal(validateEmployerRegistration({ ...employer, gstNumber: '27AAPFU0939F1ZV', gstVerified: true }).gstNumber, undefined);
 });
 
 test('businessLocationError matches the employer form rule', () => {

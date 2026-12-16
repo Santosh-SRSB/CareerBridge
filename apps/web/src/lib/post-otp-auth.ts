@@ -36,6 +36,13 @@ export function resolvePostOtpAuthAction(
 ): PostOtpAuthAction {
   if (result && typeof result === 'object' && 'signInRequired' in result && result.signInRequired) {
     const role = accountType === 'CANDIDATE' ? 'candidate' : 'employer';
+    // New employers must pick a plan before accessing candidate data.
+    if (role === 'employer') {
+      return {
+        type: 'sign-in-required',
+        path: `/login?registered=1&role=employer&next=${encodeURIComponent('/employer/payments/buy')}`,
+      };
+    }
     return { type: 'sign-in-required', path: `/login?registered=1&role=${role}` };
   }
   if (!isAuthSession(result)) {
@@ -47,7 +54,7 @@ export function resolvePostOtpAuthAction(
       result.user.role === 'EMPLOYER_ADMIN' ||
       result.user.role === 'EMPLOYER_RECRUITER'
     ) {
-      return { type: 'authenticated', session: result, path: '/employer' };
+      return { type: 'authenticated', session: result, path: '/employer/payments/buy' };
     }
     return {
       type: 'authenticated',

@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserType } from '../prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Public } from '../common/decorators/public.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { VerifyGstDto } from './dto/verify-gst.dto';
@@ -24,13 +25,13 @@ export class GstController {
   }
 
   /**
-   * Returns GST verify business payload. Because the payload includes `success`,
-   * the global interceptor passes it through as the HTTP body (plus requestId).
+   * Public GSTIN lookup for employer registration (throttled).
+   * Authenticated employer calls also work and attach the user id to the audit row.
    */
+  @Public()
   @Post('verify')
-  @Roles(UserType.EMPLOYER_ADMIN, UserType.EMPLOYER_RECRUITER)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  verify(@Body() dto: VerifyGstDto, @CurrentUser() user: { id: string }) {
-    return this.gst.verify(dto.gstin, user.id);
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
+  verify(@Body() dto: VerifyGstDto, @CurrentUser() user?: { id: string }) {
+    return this.gst.verify(dto.gstin, user?.id);
   }
 }

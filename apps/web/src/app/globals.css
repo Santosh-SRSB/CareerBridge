@@ -3720,6 +3720,24 @@ button.resume-drop-tip {
   font-weight: 600;
 }
 
+.cb-auth-field__gst-row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.cb-auth-field__gst-row .cb-auth-field__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cb-auth-field__gst-verify {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .cb-auth-field__control--phone {
   border: 0;
   padding: 0;
