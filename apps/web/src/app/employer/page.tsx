@@ -226,11 +226,13 @@ export default function EmployerDashboardPage() {
     setLoadFailed(false);
     getEmployerMe()
       .then(async (employer) => {
-        if (employer.verificationStatus === 'UNVERIFIED') {
+        // GSTIN collected at registration: stay on dashboard (do not re-open Company KYC).
+        if (employer.verificationStatus === 'UNVERIFIED' && !employer.gstNumber) {
           router.replace('/employer/kyc');
           return;
         }
-        if (employer.verificationStatus === 'KYC_COMPLETE') {
+        // Affiliation step only when KYC was completed via the old KYC form (no GST yet at signup).
+        if (employer.verificationStatus === 'KYC_COMPLETE' && !employer.gstNumber) {
           router.replace('/employer/verify');
           return;
         }

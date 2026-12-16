@@ -223,13 +223,10 @@ describe('Employer registration business location and GSTIN', () => {
       ...extra,
     });
 
-  it('location is optional; partial/invalid location pairs are still rejected', async () => {
+  it('location is required for an employer registration OTP; nothing is stored without it', async () => {
     const { svc, otpRequests } = harness();
-    await svc.requestOtp(
-      employerRegister({ location: undefined, state: undefined, city: undefined }),
-    );
-    assert.equal(otpRequests.length, 1);
     for (const extra of [
+      { location: undefined, state: undefined, city: undefined },
       { state: 'Karnataka', city: undefined },
       { state: 'Maharashtra', city: 'Bengaluru' },
     ]) {
@@ -238,6 +235,7 @@ describe('Employer registration business location and GSTIN', () => {
         return true;
       });
     }
+    assert.equal(otpRequests.length, 0);
   });
 
   it('requires a valid GSTIN for employer registration', async () => {
@@ -258,7 +256,7 @@ describe('Employer registration business location and GSTIN', () => {
     await svc.requestOtp(register());
   });
 
-  it('the verified employer account is created with GSTIN and optional city/state', async () => {
+  it('the verified employer account is created with GSTIN, location, and PENDING verification', async () => {
     const { svc, createdUsers } = harness();
     const { requestId } = await svc.requestOtp(employerRegister());
     const result = await svc.verifyOtp({ requestId, otp: '123456' } as any);
@@ -268,18 +266,7 @@ describe('Employer registration business location and GSTIN', () => {
     assert.equal(employer.state, 'Karnataka');
     assert.equal(employer.companyName, 'Acme Pvt Ltd');
     assert.equal(employer.gstNumber, 'enc:27AAPFU0939F1ZV');
-  });
-
-  it('employer registration without location still creates the account with GSTIN', async () => {
-    const { svc, createdUsers } = harness();
-    const { requestId } = await svc.requestOtp(
-      employerRegister({ location: undefined, state: undefined, city: undefined }),
-    );
-    await svc.verifyOtp({ requestId, otp: '123456' } as any);
-    const employer = createdUsers[0]?.employer?.create;
-    assert.equal(employer.city, null);
-    assert.equal(employer.state, null);
-    assert.equal(employer.gstNumber, 'enc:27AAPFU0939F1ZV');
+    assert.equal(employer.verificationStatus, 'PENDING');
   });
 });
 

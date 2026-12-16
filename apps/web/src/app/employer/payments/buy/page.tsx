@@ -73,7 +73,9 @@ function BuyCreditsInner() {
       .then((me) => {
         const status = String(me.verificationStatus || 'UNVERIFIED').toUpperCase();
         const verified = Boolean(me.verified) || status === 'VERIFIED' || status === 'APPROVED';
-        setNeedsVerification(!verified && status === 'UNVERIFIED');
+        // GST already verified at registration — do not force Company KYC again before plans.
+        const hasGst = Boolean(me.gstNumber && String(me.gstNumber).trim());
+        setNeedsVerification(!verified && status === 'UNVERIFIED' && !hasGst);
       })
       .catch(() => setNeedsVerification(false));
   }, []);

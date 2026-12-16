@@ -205,20 +205,15 @@ export class AuthService {
       );
     }
 
-    // Business location is optional at employer registration (collected later when posting a job).
-    // If either state or city is sent, both must form a valid India pair.
-    if (
-      dto.purpose === 'REGISTER' &&
-      dto.accountType === 'EMPLOYER' &&
-      ((dto.state || '').trim() || (dto.city || '').trim())
-    ) {
-      const locationError = businessLocationError(dto.state, dto.city);
-      if (locationError) {
-        throw new HttpException(
-          { code: ErrorCode.VALIDATION_ERROR, message: locationError },
-          HttpStatus.BAD_REQUEST,
-        );
-      }
+    const locationError =
+      dto.purpose === 'REGISTER' && dto.accountType === 'EMPLOYER'
+        ? businessLocationError(dto.state, dto.city)
+        : undefined;
+    if (locationError) {
+      throw new HttpException(
+        { code: ErrorCode.VALIDATION_ERROR, message: locationError },
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     let normalizedGstin: string | undefined;
@@ -534,9 +529,11 @@ export class AuthService {
                       industry: registration?.industry || null,
                       city: registration?.city || registration?.location || null,
                       state: stateName,
+                      // GST verified during registration — skip Company KYC / affiliation screens.
                       ...(registration?.gstNumber
                         ? {
                             gstNumber: this.encryptEmployerGstin(registration.gstNumber),
+                            verificationStatus: 'PENDING' as const,
                           }
                         : {}),
                     },

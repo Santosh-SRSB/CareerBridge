@@ -125,12 +125,8 @@ export function validateEmployerRegistration(input: EmployerRegistrationInput): 
     `Please enter a valid ${input.mobileLength}-digit mobile number`,
   );
   if (mobile) errors.mobile = mobile;
-  // Business location is optional at registration (collected later when posting jobs).
-  // If either state or city is provided, both must be a valid India pair.
-  if ((input.state || '').trim() || (input.city || '').trim()) {
-    const location = businessLocationError(input.state, input.city);
-    if (location) errors.location = location;
-  }
+  const location = businessLocationError(input.state, input.city);
+  if (location) errors.location = location;
   const password = registrationPasswordError(input.password);
   if (password) errors.password = password;
   if (!input.confirmPassword) errors.confirmPassword = 'Please confirm your password.';
