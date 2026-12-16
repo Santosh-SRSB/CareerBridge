@@ -125,8 +125,11 @@ export function validateEmployerRegistration(input: EmployerRegistrationInput): 
     `Please enter a valid ${input.mobileLength}-digit mobile number`,
   );
   if (mobile) errors.mobile = mobile;
-  const location = businessLocationError(input.state, input.city);
-  if (location) errors.location = location;
+  // Business location is not collected on employer registration (added later when posting jobs).
+  if ((input.state || '').trim() || (input.city || '').trim()) {
+    const location = businessLocationError(input.state, input.city);
+    if (location) errors.location = location;
+  }
   const password = registrationPasswordError(input.password);
   if (password) errors.password = password;
   if (!input.confirmPassword) errors.confirmPassword = 'Please confirm your password.';

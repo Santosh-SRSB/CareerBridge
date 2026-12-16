@@ -205,15 +205,19 @@ export class AuthService {
       );
     }
 
-    const locationError =
-      dto.purpose === 'REGISTER' && dto.accountType === 'EMPLOYER'
-        ? businessLocationError(dto.state, dto.city)
-        : undefined;
-    if (locationError) {
-      throw new HttpException(
-        { code: ErrorCode.VALIDATION_ERROR, message: locationError },
-        HttpStatus.BAD_REQUEST,
-      );
+    // Business location is optional at employer registration (collected later when posting a job).
+    if (
+      dto.purpose === 'REGISTER' &&
+      dto.accountType === 'EMPLOYER' &&
+      ((dto.state || '').trim() || (dto.city || '').trim())
+    ) {
+      const locationError = businessLocationError(dto.state, dto.city);
+      if (locationError) {
+        throw new HttpException(
+          { code: ErrorCode.VALIDATION_ERROR, message: locationError },
+          HttpStatus.BAD_REQUEST,
+        );
+      }
     }
 
     let normalizedGstin: string | undefined;

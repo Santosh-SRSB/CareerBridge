@@ -106,9 +106,8 @@ test('employer field rules', () => {
   assert.equal(errors.password, 'Password must contain uppercase, number, and special character');
 });
 
-test('employer business location is required and the city must belong to the state', () => {
-  assert.equal(validateEmployerRegistration({ ...employer, state: '', city: '' }).location, 'Select your business location.');
-  assert.equal(validateEmployerRegistration({ ...employer, city: '' }).location, 'Select your business location.');
+test('employer business location is optional at registration; when provided the city must belong to the state', () => {
+  assert.equal(validateEmployerRegistration({ ...employer, state: '', city: '' }).location, undefined);
   assert.equal(validateEmployerRegistration({ ...employer, city: 'Pune' }).location, 'Select a city from the list.');
   assert.equal(validateEmployerRegistration({ ...employer, state: 'Atlantis', city: 'Bengaluru' }).location, 'Select a city from the list.');
   assert.equal(validateEmployerRegistration({ ...employer, state: 'Maharashtra', city: 'Pune' }).location, undefined);

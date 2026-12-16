@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { PhoneField } from '@/components/PhoneField';
 import { AuthField, authFieldDescribedBy } from '@/components/auth/AuthField';
-import { BuildingIcon, EyeIcon, LockIcon, MailIcon, MapPinIcon, PhoneIcon, UserIcon } from '@/components/auth/AuthIcons';
+import { BuildingIcon, EyeIcon, LockIcon, MailIcon, PhoneIcon, UserIcon } from '@/components/auth/AuthIcons';
 import { COUNTRIES, DEFAULT_COUNTRY, toE164 } from '@/lib/phone';
 import { requestOtp, verifyGstin } from '@/lib/api';
 import { saveOtpFlow } from '@/lib/otp-flow';
@@ -26,7 +26,6 @@ import {
   isFirebaseConfigured,
   sendFirebaseOtp,
 } from '@/lib/firebase';
-import { LocationSearchSelect } from '@/components/auth/LocationSearchSelect';
 
 type Field = keyof EmployerRegistrationErrors;
 
@@ -36,7 +35,6 @@ const FIELD_ORDER: Array<[Field, string]> = [
   ['companyName', 'emp-company-name'],
   ['workEmail', 'emp-work-email'],
   ['mobile', 'emp-mobile'],
-  ['location', 'emp-location'],
   ['password', 'emp-password'],
   ['confirmPassword', 'emp-confirm-password'],
   ['otpChannel', 'emp-otp-mobile'],
@@ -64,8 +62,6 @@ export function EmployerRegisterForm() {
   const [workEmail, setWorkEmail] = useState('');
   const [dial, setDial] = useState<string>(DEFAULT_COUNTRY.dial);
   const [national, setNational] = useState('');
-  /** "State|City" option value. */
-  const [location, setLocation] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -90,7 +86,6 @@ export function EmployerRegisterForm() {
     setWorkEmail(draft.email);
     setDial(draft.dial || DEFAULT_COUNTRY.dial);
     setNational(draft.national);
-    setLocation(draft.location || '');
     if (draft.gstNumber) {
       setGstNumber(draft.gstNumber);
       // Draft restore cannot prove a live verify; require Verify again before submit.
@@ -122,7 +117,6 @@ export function EmployerRegisterForm() {
     setWorkEmail('');
     setDial(DEFAULT_COUNTRY.dial);
     setNational('');
-    setLocation('');
     setPassword('');
     setConfirmPassword('');
     setOtpChannel(null);
@@ -134,15 +128,14 @@ export function EmployerRegisterForm() {
   }
 
   const country = COUNTRIES.find((item) => item.dial === dial) || DEFAULT_COUNTRY;
-  const [locationState = '', locationCity = ''] = location ? location.split('|') : [];
   const errors = validateEmployerRegistration({
     yourName,
     companyName,
     workEmail,
     national,
     mobileLength: country.maxLength,
-    state: locationState,
-    city: locationCity,
+    state: '',
+    city: '',
     gstNumber,
     gstVerified,
     password,
@@ -203,11 +196,6 @@ export function EmployerRegisterForm() {
 
     const phone = toE164(dial, national);
     const gstin = normalizeBusinessIdentifier(gstNumber);
-    const businessLocation = {
-      location: `${locationCity}, ${locationState}`,
-      city: locationCity,
-      state: locationState,
-    };
     setLoading(true);
     try {
       const result = await requestOtp({
@@ -219,7 +207,6 @@ export function EmployerRegisterForm() {
         fullName: yourName.trim(),
         companyName: companyName.trim(),
         gstNumber: gstin,
-        ...businessLocation,
         password,
         ...(replacesRequestId.current ? { replacesRequestId: replacesRequestId.current } : {}),
       });
@@ -239,7 +226,6 @@ export function EmployerRegisterForm() {
         email: workEmail,
         dial,
         national,
-        location,
         gstNumber: gstin,
         otpChannel,
         agreedToTerms: agreeTerms,
@@ -259,7 +245,6 @@ export function EmployerRegisterForm() {
           accountType: 'EMPLOYER',
           companyName: companyName.trim(),
           gstNumber: gstin,
-          ...businessLocation,
         },
       });
       router.push('/verify-otp');
@@ -278,7 +263,6 @@ export function EmployerRegisterForm() {
   })();
   const companyError = shown('companyName');
   const emailError = shown('workEmail');
-  const locationError = shown('location');
   const passwordError = shown('password');
   const confirmError = shown('confirmPassword');
   const otpError = shown('otpChannel');
@@ -434,28 +418,6 @@ export function EmployerRegisterForm() {
               hint=""
             />
           </div>
-        </AuthField>
-
-        <AuthField
-          id="emp-location"
-          label="Business Location"
-          required
-          icon={<MapPinIcon />}
-          error={locationError}
-        >
-          <LocationSearchSelect
-            id="emp-location"
-            value={location}
-            required
-            aria-invalid={locationError ? true : undefined}
-            aria-describedby={authFieldDescribedBy('emp-location', locationError)}
-            onChange={(next) => {
-              setLocation(next);
-              touch('location');
-            }}
-            onBlur={() => touch('location')}
-            placeholder="Search your city…"
-          />
         </AuthField>
 
         <AuthField
