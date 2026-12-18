@@ -10,7 +10,7 @@ import {
   obxPrimaryButtonClass,
 } from '@/components/OnboardingFrame';
 import { getStoredUser, patchStoredUser } from '@/lib/session';
-import { getCandidateMe, getResumeProcessingStatus, retryResumeProcessing, uploadResumeFile } from '@/lib/api';
+import { getCandidateMe, retryResumeProcessing, uploadResumeFile } from '@/lib/api';
 import {
   markResumePendingParse,
   markResumeBuildPath,
@@ -139,28 +139,11 @@ export default function OnboardingCompletePage() {
       resumeId,
       fullName: guessed || stored?.firstName || '',
     });
+    // Do not block here for Document AI / Gemini — the resume wizard already polls
+    // pendingParseId and shows “Reading your resume…” until parsing finishes.
     setStatus('reading');
-    setUploadCelebration('loading');
-
-    // Keep the “reading” overlay up until Document AI / Gemini finishes (or times out).
-    const deadline = Date.now() + 90_000;
-    while (Date.now() < deadline) {
-      try {
-        const result = await getResumeProcessingStatus(resumeId);
-        if (result.processingStatus === 'COMPLETED') break;
-        if (result.processingStatus === 'FAILED') {
-          setFailedResumeId(resumeId);
-          throw new Error(result.processingError || 'We could not read this resume. Please retry.');
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('could not read')) throw err;
-        // Soft-continue on transient network errors while still showing the reading UI.
-      }
-      await new Promise((r) => setTimeout(r, 1200));
-    }
-
     setUploadCelebration('success');
-    await new Promise((r) => setTimeout(r, 450));
+    await new Promise((r) => setTimeout(r, 350));
     rememberReturnTo('/onboarding/complete');
     router.push('/resume?from=autofill');
   }

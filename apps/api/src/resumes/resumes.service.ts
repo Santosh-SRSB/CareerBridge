@@ -236,9 +236,9 @@ export class ResumesService {
       },
     });
     const analysis = await this.persistAnalysis(created.id, content, '');
-    await this.safeSyncPdfForResume(created.id, userId, 'create');
-    const fresh = await this.prisma.resume.findUniqueOrThrow({ where: { id: created.id } });
-    return this.toRecord({ ...fresh, score: analysis.score }, analysis);
+    // PDF sync is side-effect work — do not block the create response.
+    this.schedulePdfSync(created.id, userId, 'create');
+    return this.toRecord({ ...created, score: analysis.score }, analysis);
   }
 
   async upload(
@@ -282,9 +282,9 @@ export class ResumesService {
       },
     });
     const analysis = await this.persistAnalysis(created.id, content, rawText);
-    await this.safeSyncPdfForResume(created.id, userId, 'create');
-    const fresh = await this.prisma.resume.findUniqueOrThrow({ where: { id: created.id } });
-    return this.toRecord({ ...fresh, score: analysis.score }, analysis);
+    // PDF sync is side-effect work — do not block the upload response.
+    this.schedulePdfSync(created.id, userId, 'create');
+    return this.toRecord({ ...created, score: analysis.score }, analysis);
   }
 
   async uploadFile(
@@ -620,8 +620,8 @@ export class ResumesService {
           score: analysis.score,
         },
       });
-      await this.reindexAfterContentChange(current, content, userId);
-      await this.persistAnalysis(row.id, content, current.rawText || '');
+      // Re-index in background; analyze() below persists ATS once (avoid double write).
+      this.scheduleReindex(current, content, userId);
     } else {
       row = await this.prisma.resume.create({
         data: {
@@ -635,7 +635,6 @@ export class ResumesService {
           kind: 'ORIGINAL',
         },
       });
-      await this.persistAnalysis(row.id, content, '');
     }
 
     let storage: {
@@ -644,6 +643,7 @@ export class ResumesService {
       pdfPublicUrl: string;
     } | null = null;
     let storageError: string | null = null;
+    // save-primary still awaits PDF — caller expects downloadable storage in the response.
     if (!dto.skipCloudSync) {
       try {
         storage = await this.syncPdfForResume(row.id, userId);
@@ -705,10 +705,9 @@ export class ResumesService {
         version: resume.kind === 'ORIGINAL' ? resume.version : resume.version + 1,
       },
     });
-    await this.reindexAfterContentChange(resume, content, userId);
-    await this.safeSyncPdfForResume(updated.id, userId, 'update');
-    const fresh = await this.prisma.resume.findUniqueOrThrow({ where: { id: updated.id } });
-    return this.toRecord(fresh, analysis);
+    // Return immediately after DB save; PDF + RAG reindex continue in the background.
+    this.schedulePostSaveSideEffects(resume, content, userId, updated.id, 'update');
+    return this.toRecord(updated, analysis);
   }
 
   async remove(userId: string, id: string) {
@@ -1337,6 +1336,46 @@ export class ResumesService {
     } catch (err) {
       this.logger.error(`Resume re-index after edit failed for ${before.id}: ${(err as Error).message}`);
     }
+  }
+
+  /** Fire-and-forget PDF sync so create/update HTTP responses stay fast. */
+  private schedulePdfSync(resumeId: string, userId: string, context: string) {
+    void this.safeSyncPdfForResume(resumeId, userId, context).catch((err) => {
+      this.logger.error(
+        `Resume PDF schedule failed (${context}) for ${resumeId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  private scheduleReindex(
+    before: { id: string; candidateId: string; contentJson: string; rawText: string | null; processingStatus: string | null },
+    content: ResumeContent,
+    userId: string,
+  ) {
+    void this.reindexAfterContentChange(before, content, userId).catch((err) => {
+      this.logger.error(
+        `Resume re-index schedule failed for ${before.id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  private schedulePostSaveSideEffects(
+    before: { id: string; candidateId: string; contentJson: string; rawText: string | null; processingStatus: string | null },
+    content: ResumeContent,
+    userId: string,
+    resumeId: string,
+    context: string,
+  ) {
+    void (async () => {
+      await this.reindexAfterContentChange(before, content, userId);
+      await this.safeSyncPdfForResume(resumeId, userId, context);
+    })().catch((err) => {
+      this.logger.error(
+        `Resume post-save side effects failed (${context}) for ${resumeId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
   }
 
   private async safeSyncPdfForResume(resumeId: string, userId: string, context: string) {
