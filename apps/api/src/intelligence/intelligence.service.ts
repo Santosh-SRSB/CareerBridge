@@ -99,10 +99,10 @@ export function skillsLooselyEqual(required: string, candidateSkill: string): bo
   if (!want || !have) return false;
   if (want === have) return true;
 
-  // Whole-phrase containment only for meaningful lengths (avoid "c" ⊂ "recruitment").
+  // Whole-phrase containment on word boundaries only (avoid "c" ⊂ "recruitment", "java" ⊂ "javascript").
   const minPhrase = 4;
   if (want.length >= minPhrase && have.length >= minPhrase) {
-    if (have.includes(want) || want.includes(have)) return true;
+    if (containsWholePhrase(have, want) || containsWholePhrase(want, have)) return true;
   }
 
   const wantTokens = skillTokens(want);
@@ -111,7 +111,23 @@ export function skillsLooselyEqual(required: string, candidateSkill: string): bo
 
   // Every distinctive required token must appear in the candidate skill line.
   // "Full-Cycle Recruitment" must not match "Python" or lone "C".
-  return wantTokens.every((token) => haveTokens.has(token) || [...haveTokens].some((h) => h.includes(token) && token.length >= 4));
+  return wantTokens.every((token) => haveTokens.has(token) || [...haveTokens].some((h) => tokenVariant(h, token)));
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholePhrase(text: string, phrase: string): boolean {
+  return new RegExp(`(^|[^a-z0-9+#])${escapeRegExp(phrase)}($|[^a-z0-9+#])`).test(text);
+}
+
+/** Same word with a short suffix ("react" ~ "reactjs", "express" ~ "express.js") — not "java" ~ "javascript". */
+function tokenVariant(have: string, want: string): boolean {
+  if (want.length < 4) return false;
+  if (have.startsWith(want)) return have.length - want.length <= 3;
+  if (want.startsWith(have) && have.length >= 4) return want.length - have.length <= 3;
+  return false;
 }
 
 /** Count how many required skills are covered by the candidate skill list. */
@@ -556,27 +572,24 @@ export class IntelligenceService {
       'java',
       'sql',
       'aws',
-      'communication',
       'customer service',
       'sales',
       'excel',
       'html',
       'css',
-      'teamwork',
       'data entry',
       'full-cycle recruitment',
       'full cycle recruitment',
       'candidate sourcing',
       'talent acquisition',
       'recruitment',
-      'naukri',
-      'linkedin',
-      'screening',
       'interview coordination',
       'client coordination',
     ];
     const blob = `${input.title} ${input.description} ${(input.requiredSkills || []).join(' ')}`.toLowerCase();
-    const found = known.filter((skill) => blob.includes(skill.replace('.js', '')));
+    // Scan the posted title + description only; stored skills are already kept verbatim below.
+    const jdText = `${input.title} ${input.description}`.toLowerCase();
+    const found = known.filter((skill) => containsWholePhrase(jdText, skill.replace('.js', '')));
     // Title/role hints so a thin or mis-tagged JD still surfaces the right talent pool.
     const titleHints: Array<[RegExp, string[]]> = [
       [/\bfront[\s-]?end|react developer|ui developer|web developer\b/i, ['React', 'JavaScript', 'HTML', 'CSS', 'TypeScript']],
@@ -588,20 +601,25 @@ export class IntelligenceService {
       [/\bdevops|sre\b/i, ['AWS', 'Docker', 'Linux']],
       [/\bqa|sdet|test automation\b/i, ['JavaScript', 'Java', 'SQL']],
       [/\btalent acquisition|recruiter|recruitment\b/i, ['Talent Acquisition', 'Recruitment', 'LinkedIn', 'Naukri']],
-      [/\bdigital marketing|seo|content marketer\b/i, ['SEO', 'Communication']],
-      [/\bsales executive|business development\b/i, ['Sales', 'Communication']],
+      [/\bdigital marketing|seo|content marketer\b/i, ['SEO']],
+      [/\bsales executive|business development\b/i, ['Sales']],
     ];
     const fromTitle: string[] = [];
+    // Title only: a BD job that mentions "recruitment sales" must not inherit recruiter skills.
     for (const [re, skills] of titleHints) {
-      if (re.test(input.title || '') || re.test(blob)) fromTitle.push(...skills);
+      if (re.test(input.title || '')) fromTitle.push(...skills);
     }
-    const normalized = Array.from(
-      new Set([
-        ...(input.requiredSkills || []).map((item) => item.trim()).filter(Boolean),
-        ...found.map((item) => titleCase(item === 'nodejs' ? 'Node.js' : item)),
-        ...fromTitle,
-      ]),
-    );
+    const seenSkills = new Set<string>();
+    const normalized = [
+      ...(input.requiredSkills || []).map((item) => item.trim()).filter(Boolean),
+      ...found.map((item) => titleCase(item === 'nodejs' ? 'Node.js' : item)),
+      ...fromTitle,
+    ].filter((skill) => {
+      const key = skill.toLowerCase();
+      if (seenSkills.has(key)) return false;
+      seenSkills.add(key);
+      return true;
+    });
     const yearsMatch = blob.match(/(\d+)\+?\s*(?:years|yrs)/);
     return {
       requiredSkills: normalized.slice(0, 12),

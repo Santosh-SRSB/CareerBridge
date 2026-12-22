@@ -4,6 +4,7 @@ import { toAtsMatchBreakdown } from '@careerbridge/shared';
 import {
   IntelligenceService,
   roleTitleFitPercent,
+  skillsLooselyEqual,
   type MatchCandidate,
   type MatchJob,
 } from './intelligence.service';
@@ -130,4 +131,49 @@ test('recruitment skills match TA required skills from the job, not IT chips', (
   assert.equal(byKey.skills, 80);
   assert.equal(byKey.experience, 5);
   assert.ok(match.score >= 80);
+});
+
+test('skillsLooselyEqual: Java is not JavaScript, but short suffix variants still match', () => {
+  assert.equal(skillsLooselyEqual('JavaScript', 'Java'), false);
+  assert.equal(skillsLooselyEqual('Java', 'JavaScript'), false);
+  assert.equal(skillsLooselyEqual('Sales', 'Salesforce'), false);
+  assert.equal(skillsLooselyEqual('ReactJS', 'React'), true);
+  assert.equal(skillsLooselyEqual('Express.js', 'Express'), true);
+  assert.equal(skillsLooselyEqual('Next.js', 'Next'), true);
+  assert.equal(skillsLooselyEqual('IT Sales', 'Sales'), true);
+  assert.equal(skillsLooselyEqual('MS Excel', 'Excel'), true);
+  assert.equal(skillsLooselyEqual('Node.js', 'Node.js'), true);
+});
+
+test('extractSkillsFromJobText does not invent generic or cross-role skills', () => {
+  const mern = svc.extractSkillsFromJobText({
+    title: 'MERN Stack Developer',
+    description: 'Build apps with javascript and react.',
+    requiredSkills: ['Node.js', 'JavaScript'],
+  });
+  assert.equal(mern.requiredSkills.includes('Java'), false);
+
+  const hr = svc.extractSkillsFromJobText({
+    title: 'HR Generalist',
+    description: 'Handle HR documentation with excellent communication and teamwork.',
+    requiredSkills: ['HR Documentation'],
+  });
+  assert.deepEqual(hr.requiredSkills, ['HR Documentation']);
+
+  const bdm = svc.extractSkillsFromJobText({
+    title: 'Business Development Manager',
+    description: 'Grow IT sales accounts.',
+    requiredSkills: ['Recruitment Sales', 'IT Sales'],
+  });
+  assert.equal(bdm.requiredSkills.includes('Talent Acquisition'), false);
+  assert.equal(bdm.requiredSkills.includes('Naukri'), false);
+  assert.equal(bdm.requiredSkills.includes('Communication'), false);
+
+  const ta = svc.extractSkillsFromJobText({
+    title: 'Talent Acquisition Executive',
+    description: 'Full-cycle recruitment and candidate sourcing.',
+    requiredSkills: [],
+  });
+  assert.ok(ta.requiredSkills.includes('Talent Acquisition'));
+  assert.ok(ta.requiredSkills.includes('Naukri'));
 });

@@ -1051,49 +1051,8 @@ export class EmployersService {
     const candidateIds = Array.from(
       new Set([...matchRows.map((row) => row.candidateId), ...applications.map((row) => row.candidateId)]),
     );
-    // Live JD skills from posted description + stored lists (never rely on a stale static set alone).
-    const extractedJd = this.intelligence.extractSkillsFromJobText({
-      title: job.title,
-      description: job.description,
-      requiredSkills: parseList(job.requiredSkills),
-      preferredSkills: parseList(job.preferredSkills || '[]'),
-    });
-    const storedRequired = parseList(job.requiredSkills);
-    const storedPreferred = parseList(job.preferredSkills || '[]');
-    // Merge stored + title/description extraction so role skills still surface for Unapplied.
-    const jdRequiredSkills = (() => {
-      const out: string[] = [];
-      const seen = new Set<string>();
-      for (const raw of [...storedRequired, ...extractedJd.requiredSkills]) {
-        const trimmed = String(raw || '').trim();
-        if (!trimmed) continue;
-        const key = trimmed.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(trimmed);
-        if (out.length >= 16) break;
-      }
-      return out;
-    })();
-    const jdPreferredSkills = (() => {
-      const out: string[] = [];
-      const seen = new Set<string>();
-      for (const raw of [...storedPreferred, ...extractedJd.preferredSkills]) {
-        const trimmed = String(raw || '').trim();
-        if (!trimmed) continue;
-        const key = trimmed.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(trimmed);
-        if (out.length >= 16) break;
-      }
-      return out;
-    })();
-    const jobForMatch = {
-      ...job,
-      requiredSkills: JSON.stringify(jdRequiredSkills),
-      preferredSkills: JSON.stringify(jdPreferredSkills),
-    };
+    // Same live JD skill list as the passport + applications views (stored + title/description extraction).
+    const { required: jdRequiredSkills } = liveJobMatchSkills(this.intelligence, job);
 
     if (!candidateIds.length) {
       return {
@@ -1182,6 +1141,8 @@ export class EmployersService {
             candidate.state,
             candidate.highestEducation,
             ...candidate.skills.map((item) => item.name),
+            ...parseList(candidate.careerInterests || '[]'),
+            ...candidate.experiences.map((item) => item.jobTitle),
           ]
             .filter(Boolean)
             .join(' ')
@@ -1204,7 +1165,7 @@ export class EmployersService {
           if (kind !== query.availability) return null;
         }
 
-        const liveMatch = this.scoreApplicationMatch(candidate, jobForMatch);
+        const liveMatch = this.scoreApplicationMatch(candidate, job);
         const breakdown = toAtsMatchBreakdown(liveMatch);
         const skillsPts = breakdown.factors.find((f) => f.key === 'skills')?.score ?? 0;
         const experiencePts = breakdown.factors.find((f) => f.key === 'experience')?.score ?? 0;
@@ -1484,6 +1445,8 @@ export class EmployersService {
             candidate.state,
             candidate.highestEducation,
             ...candidate.skills.map((item) => item.name),
+            ...parseList(candidate.careerInterests || '[]'),
+            ...candidate.experiences.map((item) => item.jobTitle),
           ]
             .filter(Boolean)
             .join(' ')
@@ -2806,10 +2769,44 @@ type MatchJobRow = {
   city: string;
   category: string;
   requiredSkills: string;
-  preferredSkills?: string;
+  preferredSkills?: string | null;
   experience: string | null;
   title?: string;
+  description?: string | null;
 };
+
+function mergeUniqueSkills(lists: string[][], limit = 16): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const raw of list) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
+/** Live JD skills: stored lists + title/description extraction. One source for card, passport and applications. */
+function liveJobMatchSkills(intelligence: IntelligenceService, job: MatchJobRow) {
+  const storedRequired = parseList(job.requiredSkills);
+  const storedPreferred = parseList(job.preferredSkills || '[]');
+  const extracted = intelligence.extractSkillsFromJobText({
+    title: job.title || '',
+    description: job.description || '',
+    requiredSkills: storedRequired,
+    preferredSkills: storedPreferred,
+  });
+  return {
+    required: mergeUniqueSkills([storedRequired, extracted.requiredSkills]),
+    preferred: mergeUniqueSkills([storedPreferred, extracted.preferredSkills]),
+  };
+}
 
 /** Shared ATS scorer for employer application + passport views (PDF hybrid model). */
 function scoreApplicationMatchImpl(
@@ -2817,6 +2814,7 @@ function scoreApplicationMatchImpl(
   candidate: MatchCandidateRow,
   job: MatchJobRow,
 ) {
+  const jdSkills = liveJobMatchSkills(intelligence, job);
   return intelligence.match(
     {
       city: candidate.city,
@@ -2840,8 +2838,8 @@ function scoreApplicationMatchImpl(
     {
       city: job.city,
       category: job.category,
-      requiredSkills: parseList(job.requiredSkills),
-      preferredSkills: parseList(job.preferredSkills || '[]'),
+      requiredSkills: jdSkills.required,
+      preferredSkills: jdSkills.preferred,
       experience: job.experience,
       title: job.title,
     },

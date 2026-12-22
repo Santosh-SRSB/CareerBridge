@@ -8,6 +8,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  DEFAULT_JOB_CATEGORY_ITEMS,
   JOB_DEPARTMENTS,
   JOB_EDUCATION_LEVELS,
   JOB_SKILL_SUGGESTIONS,
@@ -18,6 +19,7 @@ import {
   JOB_DESCRIPTION_MAX,
   jobSalaryRequiredError,
   salaryRangeError,
+  suggestJobCategory,
   type CreateJobPayload,
   type ScreeningQuestion,
   type ScreeningQuestionType,
@@ -40,6 +42,7 @@ import { Input } from '@/components/ui/Input';
 import { SearchableCreatableSelect } from '@/components/ui/SearchableCreatableSelect';
 import { CitySelect } from '@/components/ui/CitySelect';
 import { CategorySelect } from '@/components/ui/CategorySelect';
+import { useCatalog } from '@/hooks/useCatalog';
 import { Textarea } from '@/components/ui/Textarea';
 import { SkillSearchCombobox } from '@/components/resume/SkillSearchCombobox';
 import { EvAlert, EvEmpty, EvSkeleton, EvStepHead } from '@/components/employer/ui';
@@ -140,6 +143,8 @@ export default function NewJobPage() {
   const [hiringManager, setHiringManager] = useState('');
   const [openings, setOpenings] = useState('1');
   const [category, setCategory] = useState('Software Development');
+  const categoryTouchedRef = useRef(false);
+  const { items: categoryItems } = useCatalog('job-categories', DEFAULT_JOB_CATEGORY_ITEMS);
   const [city, setCity] = useState('Bengaluru');
   const [workMode, setWorkMode] = useState<(typeof WORK_MODES)[number]>('HYBRID');
   const [jobType, setJobType] = useState<(typeof JOB_TYPES)[number]>('FULL_TIME');
@@ -236,7 +241,17 @@ export default function NewJobPage() {
         setDepartment(String(job.department || ''));
         setHiringManager(String(job.hiringManager || ''));
         setOpenings(String(job.openings || 1));
-        setCategory(String(job.category || 'Software Development'));
+        const loadedCategory = String(job.category || '');
+        if (loadedCategory && loadedCategory !== 'Software Development') {
+          setCategory(loadedCategory);
+          categoryTouchedRef.current = true;
+        } else {
+          // Older jobs were saved with the old fixed default; preselect the title-based category instead.
+          const suggested = suggestJobCategory(String(job.title || ''));
+          const listed = DEFAULT_JOB_CATEGORY_ITEMS.some((item) => item.value === suggested);
+          setCategory(suggested && listed ? suggested : loadedCategory || 'Software Development');
+          categoryTouchedRef.current = false;
+        }
         setCity(String(job.city || ''));
         if (job.workMode && (WORK_MODES as readonly string[]).includes(String(job.workMode))) {
           setWorkMode(job.workMode as (typeof WORK_MODES)[number]);
@@ -379,6 +394,22 @@ export default function NewJobPage() {
     }
   }
 
+  function isListedCategory(value: string) {
+    return categoryItems.some((item) => item.value === value || item.label === value);
+  }
+
+  function onTitleChange(next: string) {
+    setTitle(next);
+    if (categoryTouchedRef.current) return;
+    const suggested = suggestJobCategory(next);
+    if (suggested && isListedCategory(suggested)) setCategory(suggested);
+  }
+
+  function onCategoryChange(next: string) {
+    categoryTouchedRef.current = true;
+    setCategory(next);
+  }
+
   function toggleSkill(skill: string) {
     const nextSkills = skills.includes(skill)
       ? skills.filter((item) => item !== skill)
@@ -461,6 +492,7 @@ export default function NewJobPage() {
   function validateStep(nextStep: number) {
     if (nextStep <= 1) return null;
     if (title.trim().length < 2) return 'Enter a job title.';
+    if (!category.trim() || !isListedCategory(category)) return 'Select a job category from the list.';
     if (department.trim().length < 2) return 'Enter the department.';
     if (city.trim().length < 2) return 'Select or enter the job location.';
     if (nextStep <= 2) return null;
@@ -691,12 +723,15 @@ export default function NewJobPage() {
                     id="job-title"
                     required
                     value={title}
-                    onChange={setTitle}
+                    onChange={onTitleChange}
                     options={JOB_TITLE_SUGGESTIONS}
                     placeholder="Search title or type your own…"
                     allowCustom
                     emptyLimit={30}
                   />
+                </div>
+                <div className="ev-span">
+                  <CategorySelect id="job-category" required value={category} onChange={onCategoryChange} />
                 </div>
                 <div className="ev-span">
                   <SearchableCreatableSelect

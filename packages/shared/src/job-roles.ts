@@ -27,13 +27,17 @@ export function categorizeRole(role: string): keyof typeof BASE_JOB_ROLE_CATALOG
   const blob = role.toLowerCase();
   // Non-IT hiring / BD / sales titles win over incidental IT keywords in a JD.
   if (
-    /\b(talent acquisition|recruiter|recruitment|human resource|\bhr\b|business development|bde|bdm|sales executive|inside sales|field sales)\b/.test(
+    /\b(talent acquisition|recruiter|recruitment|human resource|\bhr\b|business development|bde|bdm|sales executive|inside sales|field sales|account manager|key account)\b/.test(
       blob,
     )
   ) {
     if (/\b(talent acquisition|recruiter|recruitment|human resource|\bhr\b)\b/.test(blob)) return 'HR';
     return 'SALES';
   }
+  if (MARKETING_ROLE_RE.test(blob) && !STRONG_TECH_ROLE_RE.test(blob)) return 'MARKETING';
+  if (FINANCE_ROLE_RE.test(blob) && !STRONG_TECH_ROLE_RE.test(blob)) return 'FINANCE';
+  // Field / plant / site engineering and technician roles are not software jobs.
+  if (NON_SOFTWARE_ENGINEERING_RE.test(blob) && !STRONG_TECH_ROLE_RE.test(blob)) return 'GENERAL';
   if (
     /\b(software|developer|engineer|devops|sre|qa|sdet|test automation|data scientist|data engineer|ml engineer|ai engineer|cloud|cyber|security|architect|scrum|cto|it support|ui\/ux|ux designer)\b/.test(
       blob,
@@ -41,13 +45,64 @@ export function categorizeRole(role: string): keyof typeof BASE_JOB_ROLE_CATALOG
   ) {
     return 'IT';
   }
-  if (/\b(finance|account|payroll|cfo|procurement|tax|audit)\b/.test(blob)) return 'FINANCE';
-  if (/\b(hr|human resource|talent|recruit|chro)\b/.test(blob)) return 'HR';
-  if (/\b(sales|business development|account manager|customer success|customer support)\b/.test(blob)) {
+  if (FINANCE_ROLE_RE.test(blob)) return 'FINANCE';
+  if (/\b(hr|human resources?|talent|recruit\w*|chro)\b/.test(blob)) return 'HR';
+  if (/\b(sales|business development|account manager|customer success|customer support|telecaller|telesales)\b/.test(blob)) {
     return 'SALES';
   }
-  if (/\b(market|seo|content|brand|copywriter)\b/.test(blob)) return 'MARKETING';
+  if (MARKETING_ROLE_RE.test(blob)) return 'MARKETING';
   return 'GENERAL';
+}
+
+const MARKETING_ROLE_RE =
+  /\b(marketing|marketer|market|seo|sem|social media|content writer|content writing|content|brand|branding|copywriter|performance marketing)\b/;
+const FINANCE_ROLE_RE =
+  /\b(finance|financial|account|accounts|accountant|accounting|payroll|cfo|procurement|tax|taxation|audit|auditor|ca|ca finalist|ca inter|chartered accountant|cma|gst|tally|bookkeeper|bookkeeping)\b/;
+const STRONG_TECH_ROLE_RE =
+  /\b(software|developer|devops|sre|sdet|data scientist|data engineer|ml engineer|ai engineer|full stack|frontend|front end|backend|back end|programmer)\b/;
+const NON_SOFTWARE_ENGINEERING_RE =
+  /\b(field engineer|field service|service engineer|site engineer|maintenance engineer|electrical engineer|mechanical engineer|civil engineer|production engineer|technician|electrician|mechanic|security guard)\b/;
+/** Job titles that are clearly non-software work even when the saved category says Technology. */
+const NON_IT_OPERATIONS_RE =
+  /\b(delivery|driver|rider|courier|logistics|warehouse|picker|packer|loader|office boy|peon|housekeeping|security guard|guard|field|technician|electrician|plumber|mechanic|cook|chef|waiter|steward|receptionist|front office|nurse|teacher|tutor|cashier|store keeper|storekeeper|helper|operator|data entry)\b/;
+
+const CATEGORY_HINTS: Array<[RegExp, string]> = [
+  [/\b(customer service|customer support|call cent(er|re)|bpo|voice process|chat process)\b/, 'Customer Service'],
+  [/\b(delivery|driver|rider|courier|logistics|warehouse|picker|packer|loader|dispatch)\b/, 'Delivery/Logistics'],
+  [/\b(teacher|tutor|faculty|lecturer|trainer|professor)\b/, 'Education'],
+  [/\b(nurse|doctor|pharmacist|lab technician|medical|healthcare|caretaker)\b/, 'Healthcare'],
+  [/\b(chef|cook|waiter|steward|housekeeping|hotel|restaurant|barista)\b/, 'Hospitality'],
+  [/\b(retail|cashier|store keeper|storekeeper|store manager|shop)\b/, 'Retail'],
+  [/\b(receptionist|front office|office boy|office assistant|admin|administrative|data entry|back office|peon)\b/, 'Office/Admin'],
+  [/\b(technician|service engineer|field engineer|field service|mechanic|electrician|production|factory|machine operator|plant|assembly)\b/, 'Manufacturing'],
+  [/\b(data analyst|data scientist|business intelligence|power bi|analytics)\b/, 'Data / Analytics'],
+  [/\b(qa|tester|testing|sdet|test automation)\b/, 'QA / Testing'],
+  [/\b(it support|desktop support|helpdesk|help desk|system administrator|network administrator)\b/, 'IT Support'],
+  [/\b(cyber|security analyst|soc analyst|penetration)\b/, 'Cybersecurity'],
+  [/\b(ui\/ux|ux designer|ui designer|product designer|product manager)\b/, 'Product / Design'],
+];
+
+const FAMILY_CATEGORY: Record<string, string> = {
+  IT: 'Software Development',
+  HR: 'Human Resources',
+  SALES: 'Sales',
+  FINANCE: 'Finance / Accounting',
+  MARKETING: 'Marketing',
+};
+
+/** Best-guess job category for a title, or null when the title gives no clear signal. */
+export function suggestJobCategory(title: string | null | undefined): string | null {
+  const blob = String(title || '').toLowerCase().trim();
+  if (!blob) return null;
+  const family = categorizeRole(blob);
+  if (family === 'HR' || family === 'SALES' || family === 'FINANCE' || family === 'MARKETING') {
+    if (family === 'SALES' && /\b(customer support|customer service)\b/.test(blob)) return 'Customer Service';
+    return FAMILY_CATEGORY[family];
+  }
+  for (const [re, category] of CATEGORY_HINTS) {
+    if (re.test(blob)) return category;
+  }
+  return family === 'IT' ? FAMILY_CATEGORY.IT : null;
 }
 
 /** Coarse hiring track used to keep IT talent pools off Non-IT jobs (and vice versa). */
@@ -71,6 +126,7 @@ export function resolveCareerTrack(input: {
     return 'NON_IT';
   }
   if (titleCat === 'IT') return 'IT';
+  if (NON_IT_OPERATIONS_RE.test(String(input.title || '').toLowerCase())) return 'NON_IT';
 
   const category = (input.category || '').trim();
   if ((TECH_JOB_CATEGORIES as readonly string[]).includes(category)) return 'IT';
@@ -112,7 +168,44 @@ export function careerTracksCompatible(
     skills: candidate.skills,
     experienceTitles: candidate.experienceTitles,
   });
-  return jobTrack === candidateTrack;
+  if (jobTrack !== candidateTrack) return false;
+  return roleFamiliesCompatible(job, candidate);
+}
+
+type NonItFamily = 'HR' | 'SALES' | 'FINANCE' | 'MARKETING';
+const NON_IT_FAMILIES: readonly NonItFamily[] = ['HR', 'SALES', 'FINANCE', 'MARKETING'];
+
+const CATEGORY_FAMILY: Record<string, NonItFamily> = {
+  'Human Resources': 'HR',
+  Sales: 'SALES',
+  'Finance / Accounting': 'FINANCE',
+  Marketing: 'MARKETING',
+};
+
+function nonItFamilyOf(text: string): NonItFamily | null {
+  const cat = categorizeRole(text);
+  return (NON_IT_FAMILIES as readonly string[]).includes(cat) ? (cat as NonItFamily) : null;
+}
+
+/**
+ * Inside Non-IT, keep HR / Sales / Finance / Marketing pools apart. Uses the job title (category only as
+ * a fallback) and the candidate's stated interests + past job titles. Candidates with no clear family
+ * stay eligible so thin profiles are not hidden.
+ */
+export function roleFamiliesCompatible(
+  job: { title?: string | null; category?: string | null },
+  candidate: { interests?: string[]; experienceTitles?: string[] },
+): boolean {
+  const jobFamily =
+    nonItFamilyOf(String(job.title || '')) || CATEGORY_FAMILY[(job.category || '').trim()] || null;
+  if (!jobFamily) return true;
+  const candidateFamilies = new Set<NonItFamily>();
+  for (const text of [...(candidate.interests || []), ...(candidate.experienceTitles || [])]) {
+    const family = nonItFamilyOf(String(text || ''));
+    if (family) candidateFamilies.add(family);
+  }
+  if (!candidateFamilies.size) return true;
+  return candidateFamilies.has(jobFamily);
 }
 
 /** Minimum skills points (of 80) required to appear in a job talent pool. */
