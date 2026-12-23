@@ -76,6 +76,7 @@ import { USABLE_RESUME_WHERE } from '../resumes/resume-eligibility';
 import {
   countSkillOverlap,
   IntelligenceService,
+  skillsLooselyEqual,
 } from '../intelligence/intelligence.service';
 import { MatchingService } from '../matching/matching.service';
 import { InterviewWhatsAppService } from '../whatsapp/interview-whatsapp.service';
@@ -1268,8 +1269,11 @@ export class EmployersService {
           const latestRole = candidate.experiences[0];
           const skillNames = candidate.skills.map((item) => item.name);
           const matchScore = Math.round(liveScore);
-          // Card chips: only skills that overlap the posted JD (not unrelated Python/SQL on TA).
-          const displaySkills = (matchedSkills.length ? matchedSkills : []).slice(0, 8);
+          // Card chips: skills that overlap the posted JD first, then the rest of the candidate's skills.
+          const displaySkills = [
+            ...matchedSkills,
+            ...skillNames.filter((name) => !matchedSkills.some((jd) => skillsLooselyEqual(jd, name))),
+          ].slice(0, 8);
           return {
             id: candidate.id,
             firstName: candidate.firstName,
@@ -1287,7 +1291,8 @@ export class EmployersService {
             availabilityTone: availability.tone || 'neutral',
             profileCompletion: candidate.profileCompletion,
             skills: displaySkills,
-            skillsTotal: matchedSkills.length || skillNames.length,
+            matchedSkills: matchedSkills.slice(0, 8),
+            skillsTotal: skillNames.length,
             latestRole: latestRole
               ? { title: latestRole.jobTitle, company: latestRole.company }
               : null,
@@ -1476,8 +1481,17 @@ export class EmployersService {
     if (query.sort === 'experience') {
       filtered.sort((a, b) => b.candidateYears - a.candidateYears);
     } else if (query.sort === 'match') {
+      const relevance = (candidate: (typeof filtered)[number]['candidate']) =>
+        browseSearchRelevance(q, {
+          roles: [
+            ...parseList(candidate.careerInterests || '[]'),
+            ...candidate.experiences.map((item) => item.jobTitle || ''),
+          ],
+          skills: candidate.skills.map((item) => item.name),
+        });
       filtered.sort(
         (a, b) =>
+          relevance(b.candidate) - relevance(a.candidate) ||
           (b.candidate.profileCompletion || 0) - (a.candidate.profileCompletion || 0) ||
           b.candidate.updatedAt.getTime() - a.candidate.updatedAt.getTime(),
       );
@@ -2759,6 +2773,7 @@ type MatchCandidateRow = {
   totalExperienceYears?: number | null;
   totalExperienceMonths?: number | null;
   certifications?: string | null;
+  preferredLanguage?: string | null;
   skills: Array<{ name: string }>;
   experiences?: Array<{ jobTitle?: string | null }>;
   education?: Array<{ id?: string; yearCompleted?: number | null }>;
@@ -2773,6 +2788,7 @@ type MatchJobRow = {
   experience: string | null;
   title?: string;
   description?: string | null;
+  benefits?: string | null;
 };
 
 function mergeUniqueSkills(lists: string[][], limit = 16): string[] {
@@ -2793,7 +2809,7 @@ function mergeUniqueSkills(lists: string[][], limit = 16): string[] {
 }
 
 /** Live JD skills: stored lists + title/description extraction. One source for card, passport and applications. */
-function liveJobMatchSkills(intelligence: IntelligenceService, job: MatchJobRow) {
+export function liveJobMatchSkills(intelligence: IntelligenceService, job: MatchJobRow) {
   const storedRequired = parseList(job.requiredSkills);
   const storedPreferred = parseList(job.preferredSkills || '[]');
   const extracted = intelligence.extractSkillsFromJobText({
@@ -2809,7 +2825,7 @@ function liveJobMatchSkills(intelligence: IntelligenceService, job: MatchJobRow)
 }
 
 /** Shared ATS scorer for employer application + passport views (PDF hybrid model). */
-function scoreApplicationMatchImpl(
+export function scoreApplicationMatchImpl(
   intelligence: IntelligenceService,
   candidate: MatchCandidateRow,
   job: MatchJobRow,
@@ -2834,6 +2850,7 @@ function scoreApplicationMatchImpl(
       hasResume: (candidate.resumes?.length || 0) > 0,
       resumeScore: candidate.resumes?.[0]?.score ?? null,
       certifications: parseList(candidate.certifications || '[]'),
+      languages: candidate.preferredLanguage ? [candidate.preferredLanguage] : [],
     },
     {
       city: job.city,
@@ -2842,8 +2859,33 @@ function scoreApplicationMatchImpl(
       preferredSkills: jdSkills.preferred,
       experience: job.experience,
       title: job.title,
+      languages: jobLanguagesFromBenefits(job.benefits),
     },
   );
+}
+
+/** Browse "Best match" with a search term: role/interest hits rank above skill-only hits. */
+export function browseSearchRelevance(
+  q: string | undefined,
+  candidate: { roles: string[]; skills: string[] },
+): number {
+  const needle = String(q || '').trim().toLowerCase();
+  if (!needle) return 0;
+  const inRoles = candidate.roles.some((role) => role.toLowerCase().includes(needle));
+  const inSkills = candidate.skills.some((skill) => skill.toLowerCase().includes(needle));
+  return (inRoles ? 2 : 0) + (inSkills ? 1 : 0);
+}
+
+/** Job languages are stored as a "Languages: English, Hindi" line inside the benefits list. */
+export function jobLanguagesFromBenefits(benefits: string | null | undefined): string[] {
+  return parseList(benefits || '[]').flatMap((line) => {
+    const match = String(line).match(/^languages:\s*(.+)$/i);
+    if (!match) return [];
+    return match[1]
+      .split(/[,/|]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  });
 }
 
 function parseScreeningAnswers(raw: string | null | undefined) {

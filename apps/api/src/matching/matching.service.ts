@@ -141,26 +141,18 @@ export class MatchingService {
         message: 'Job was not found',
       });
     }
-    const profile = await this.prisma.jobSkillProfile.findUnique({ where: { jobId: job.id } });
-    // Always derive from the live job row in DB (title + description + stored skill lists).
-    // Never keep stale static match reasons detached from the current JD.
+    // Same JD skill list as the employer search card and passport (live job row + title/description
+    // extraction). Older auto-extracted skill profiles can hold stale skills, so they are not read here.
+    const storedRequired = parseList(job.requiredSkills);
+    const storedPreferred = parseList(job.preferredSkills);
     const extracted = this.intelligence.extractSkillsFromJobText({
       title: job.title,
       description: job.description,
-      requiredSkills: parseList(job.requiredSkills),
-      preferredSkills: parseList(job.preferredSkills),
+      requiredSkills: storedRequired,
+      preferredSkills: storedPreferred,
     });
-    const storedRequired = profile
-      ? parseList(profile.requiredSkillsJson)
-      : parseList(job.requiredSkills);
-    const storedPreferred = profile
-      ? parseList(profile.preferredSkillsJson)
-      : parseList(job.preferredSkills);
-    // Merge stored + title/description extraction so a mis-tagged skill list cannot wipe role skills.
     const requiredSkills = mergeSkillLists(storedRequired, extracted.requiredSkills);
     const preferredSkills = mergeSkillLists(storedPreferred, extracted.preferredSkills);
-    const experienceYearsMin =
-      profile?.experienceYearsMin || extracted.experienceYearsMin || 0;
 
     // Ensure job profile + JD chunks exist in pgvector (required for semantic score).
     await this.documentIndex
@@ -191,7 +183,8 @@ export class MatchingService {
         skills: true,
         experiences: { select: { jobTitle: true }, orderBy: { startDate: 'desc' }, take: 5 },
         interviews: { where: { score: { not: null } }, select: { score: true } },
-        resumes: { select: { id: true, rawText: true, summary: true }, take: 1 },
+        education: { select: { id: true } },
+        resumes: { select: { id: true, rawText: true, summary: true, score: true }, take: 1 },
       },
       orderBy: [{ profileCompletion: 'desc' }, { updatedAt: 'desc' }],
       take: 500,
@@ -265,9 +258,12 @@ export class MatchingService {
           hasExperience: candidate.hasExperience,
           experienceYears: years,
           experienceTitles: candidate.experiences.map((item) => item.jobTitle).filter(Boolean),
-          hasEducation: Boolean(candidate.highestEducation),
-          highestEducation: candidate.highestEducation,
+          hasEducation: Boolean(candidate.highestEducation?.trim() || candidate.education.length > 0),
+          highestEducation: candidate.highestEducation || null,
+          educationCount: candidate.education.length,
           hasResume: candidate.resumes.length > 0,
+          resumeScore: candidate.resumes[0]?.score ?? null,
+          certifications: parseList(candidate.certifications || '[]'),
           languages: candidateLanguages,
         },
         {
@@ -276,12 +272,7 @@ export class MatchingService {
           requiredSkills,
           preferredSkills,
           title: job.title,
-          experience:
-            job.experience && job.experience !== 'NONE'
-              ? job.experience
-              : experienceYearsMin > 0
-                ? `${experienceYearsMin}+ yrs`
-                : null,
+          experience: job.experience,
           languages: jobLanguages,
         },
       );

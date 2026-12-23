@@ -26,10 +26,28 @@ function splitPlace(rawCity: string | null | undefined, rawState?: string | null
   const [cityPart = '', statePart = ''] = String(rawCity || '')
     .split(',')
     .map((part) => part.trim());
-  const city = normalizeCityName(cityPart);
+  const city = CITY_LOCALITIES[cityPart.toLowerCase()] || normalizeCityName(cityPart);
   const state = (rawState || statePart || (city ? findStateForCity(city) : '')).trim();
   return { city: city.toLowerCase(), state: state.toLowerCase() };
 }
+
+/** Localities employers sometimes enter as the job "city"; scored as their parent city. */
+const CITY_LOCALITIES: Record<string, string> = {
+  'hsr layout': 'Bengaluru',
+  koramangala: 'Bengaluru',
+  whitefield: 'Bengaluru',
+  'electronic city': 'Bengaluru',
+  indiranagar: 'Bengaluru',
+  marathahalli: 'Bengaluru',
+  'btm layout': 'Bengaluru',
+  jayanagar: 'Bengaluru',
+  'jp nagar': 'Bengaluru',
+  hebbal: 'Bengaluru',
+  yelahanka: 'Bengaluru',
+  bellandur: 'Bengaluru',
+  andheri: 'Mumbai',
+  powai: 'Mumbai',
+};
 
 export type MatchCandidate = {
   city: string | null;
