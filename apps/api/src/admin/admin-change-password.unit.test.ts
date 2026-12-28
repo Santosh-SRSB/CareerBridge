@@ -98,6 +98,7 @@ async function harness(opts: { userType?: string; adminStatus?: string; withAdmi
       attributeRegistration: async () => null,
       ensureReferralCodeForCandidate: async () => null,
     } as never,
+    { isEnabled: () => false } as never,
   );
   const service = new AdminService(prisma as never, auth, {} as never, {} as never, {} as never);
   return { service, auth, admin, user, other, audits, adminLookups, adminUpdates };

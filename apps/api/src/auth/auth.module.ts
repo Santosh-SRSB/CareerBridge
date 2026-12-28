@@ -9,6 +9,9 @@ import { EmailService } from './email.service';
 import { JwtStrategy } from './jwt.strategy';
 import { requireJwtAccessSecret } from './jwt-secrets';
 import { ReferralsModule } from '../referrals/referrals.module';
+import { SmtpQuotaService } from './otp/smtp-quota.service';
+import { AuthWhatsAppOtpSender } from './otp/auth-whatsapp-otp.sender';
+import { OtpWaterfallOrchestrator } from './otp/otp-waterfall.orchestrator';
 
 @Module({
   imports: [
@@ -24,7 +27,15 @@ import { ReferralsModule } from '../referrals/referrals.module';
     forwardRef(() => ReferralsModule),
   ],
   controllers: [AuthController],
-  providers: [AuthService, FirebaseService, EmailService, JwtStrategy],
-  exports: [AuthService, EmailService, FirebaseService],
+  providers: [
+    AuthService,
+    FirebaseService,
+    EmailService,
+    JwtStrategy,
+    SmtpQuotaService,
+    AuthWhatsAppOtpSender,
+    OtpWaterfallOrchestrator,
+  ],
+  exports: [AuthService, EmailService, FirebaseService, SmtpQuotaService],
 })
 export class AuthModule {}

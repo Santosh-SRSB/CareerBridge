@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import type * as SMTPTransport from 'nodemailer/lib/smtp-transport';
@@ -13,12 +13,16 @@ import {
   renderBrandedEmail,
   resolveEmailLogoUrl,
 } from './email-layout';
+import { SmtpQuotaService } from './otp/smtp-quota.service';
 
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() @Inject(SmtpQuotaService) private readonly smtpQuota?: SmtpQuotaService,
+  ) {}
 
   isConfigured() {
     return Boolean(this.config.get('SMTP_USER') && this.config.get('SMTP_PASS'));
@@ -37,7 +41,7 @@ export class EmailService {
     }
 
     try {
-      await this.sendMail(
+      const sent = await this.sendMail(
         to,
         `${otp} is your ${EMAIL_BRAND_NAME} verification code`,
         `Your ${EMAIL_BRAND_NAME} OTP is ${otp}. It expires in 5 minutes. If you did not request this, ignore this email.`,
@@ -46,9 +50,21 @@ export class EmailService {
           emailParagraph(escapeHtml(otp), 'font-size:32px;letter-spacing:6px;font-weight:700;color:#1a1fc4;'),
           emailNote('This code expires in 5 minutes. If you did not request this, ignore this email.'),
         ].join(''),
+        undefined,
+        'otp',
       );
+      if (!sent) {
+        throw new HttpException(
+          {
+            code: ErrorCode.INTERNAL_ERROR,
+            message: 'We could not send the email OTP right now. Please try again in a minute.',
+          },
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
       this.logger.log(`OTP email sent to ${to}`);
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.error(`Failed to send OTP email: ${detail}`);
       // SERVICE_UNAVAILABLE (not 502): the global filter keeps this message for clients.
@@ -61,6 +77,8 @@ export class EmailService {
             : 'We could not send the email OTP right now. Please try again in a minute, or use Mobile OTP.',
         },
         HttpStatus.SERVICE_UNAVAILABLE,
+        // Kept server-side so the OTP waterfall can tell an ambiguous timeout from a rejection.
+        { cause: error },
       );
     }
   }
@@ -455,17 +473,54 @@ export class EmailService {
     return nodemailer.createTransport(options);
   }
 
+  /**
+   * Shared SMTP path. All CareerBridge mail (OTP + transactional) should go through here so the
+   * application-level IST counter observes every send.
+   *
+   * Quota accounting:
+   * - `otp`: atomic reserve under soft-stop; returns false without sending when soft/hard stop hit.
+   * - `transactional` (default): always reserves/increments and never blocks the send.
+   * - Success → confirmSuccess. Failure/timeout after reserve → reserved count kept (fail-closed).
+   */
   private async sendMail(
     to: string,
     subject: string,
     text: string,
     bodyHtml: string,
     opts?: { replyTo?: string },
+    kind: 'otp' | 'transactional' = 'transactional',
   ) {
     if (!this.isConfigured()) {
       this.logger.error(`Email not sent ("${subject}"): SMTP is not configured (SMTP_USER / SMTP_PASS missing).`);
       return false;
     }
+
+    let reservedDay: Date | undefined;
+    if (this.smtpQuota) {
+      const enforced = kind === 'otp' && this.smtpQuota.waterfallEnabled();
+      try {
+        const reservation = await this.smtpQuota.reserve(kind);
+        if (kind === 'otp' && reservation.outcome !== 'allowed') {
+          this.logger.warn(
+            `OTP email skipped by application SMTP quota (${reservation.outcome}, reserved=${reservation.reservedCount})`,
+          );
+          return false;
+        }
+        reservedDay = reservation.dayIst;
+      } catch (err) {
+        if (enforced) {
+          this.logger.error(
+            `OTP email skipped: SMTP quota unavailable (${err instanceof Error ? err.message : String(err)})`,
+          );
+          return false;
+        }
+        // Accounting-only path: a counter outage must not block transactional or legacy mail.
+        this.logger.warn(
+          `SMTP quota accounting failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     const host = this.config.get('SMTP_HOST') || 'smtp.gmail.com';
     const port = Number(this.config.get('SMTP_PORT') || 587);
     const user = this.config.get<string>('SMTP_USER')!;
@@ -482,7 +537,22 @@ export class EmailService {
         minVersion: 'TLSv1.2',
       },
     });
-    await transporter.sendMail({ from, to, subject, text, html: this.renderHtml(subject, bodyHtml), ...(replyTo ? { replyTo } : {}) });
-    return true;
+    try {
+      await transporter.sendMail({
+        from,
+        to,
+        subject,
+        text,
+        html: this.renderHtml(subject, bodyHtml),
+        ...(replyTo ? { replyTo } : {}),
+      });
+      if (this.smtpQuota && reservedDay) {
+        await this.smtpQuota.confirmSuccess(reservedDay);
+      }
+      return true;
+    } catch (err) {
+      // Reservation intentionally not released — ambiguous/failed attempts still consume app quota.
+      throw err;
+    }
   }
 }

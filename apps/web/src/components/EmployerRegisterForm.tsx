@@ -22,10 +22,12 @@ import {
 } from '@careerbridge/shared';
 import {
   clearFirebaseOtp,
-  isDevOtpEnabled,
   isFirebaseConfigured,
   sendFirebaseOtp,
 } from '@/lib/firebase';
+
+// Registration always starts with email; the API waterfall may fall back to WhatsApp or SMS.
+const otpChannel = 'EMAIL' as const;
 
 type Field = keyof EmployerRegistrationErrors;
 
@@ -37,7 +39,6 @@ const FIELD_ORDER: Array<[Field, string]> = [
   ['mobile', 'emp-mobile'],
   ['password', 'emp-password'],
   ['confirmPassword', 'emp-confirm-password'],
-  ['otpChannel', 'emp-otp-mobile'],
   ['terms', 'emp-terms'],
 ];
 
@@ -67,7 +68,6 @@ export function EmployerRegisterForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [agreeTerms, setAgreeTerms] = useState(false);
-  const [otpChannel, setOtpChannel] = useState<'MOBILE' | 'EMAIL' | null>(null);
   const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -91,7 +91,6 @@ export function EmployerRegisterForm() {
       // Draft restore cannot prove a live verify; require Verify again before submit.
       setGstVerified(false);
     }
-    setOtpChannel(draft.otpChannel);
     setAgreeTerms(draft.agreedToTerms);
     const pendingPassword = getPendingPassword();
     if (pendingPassword) {
@@ -119,7 +118,6 @@ export function EmployerRegisterForm() {
     setNational('');
     setPassword('');
     setConfirmPassword('');
-    setOtpChannel(null);
     setAgreeTerms(false);
     setTouched({});
     setSubmitAttempted(false);
@@ -199,7 +197,7 @@ export function EmployerRegisterForm() {
     setLoading(true);
     try {
       const result = await requestOtp({
-        channel: otpChannel!,
+        channel: otpChannel,
         purpose: 'REGISTER',
         accountType: 'EMPLOYER',
         phone,
@@ -210,9 +208,10 @@ export function EmployerRegisterForm() {
         password,
         ...(replacesRequestId.current ? { replacesRequestId: replacesRequestId.current } : {}),
       });
-      if (otpChannel === 'MOBILE' && !isDevOtpEnabled()) {
+      const firebaseRequired = result.firebaseRequired === true;
+      if (firebaseRequired) {
         if (!isFirebaseConfigured()) {
-          throw new Error('Mobile OTP is not available right now. Please try Email OTP or try again later.');
+          throw new Error('Mobile verification is temporarily unavailable. Please try again later.');
         }
         clearFirebaseOtp();
         await sendFirebaseOtp(phone);
@@ -235,9 +234,13 @@ export function EmployerRegisterForm() {
         requestId: result.requestId,
         phone,
         email: workEmail.trim(),
-        channel: otpChannel!,
+        channel: otpChannel,
         purpose: 'REGISTER',
         expiresAt: Date.now() + result.expiresIn * 1000,
+        deliveryChannel: result.deliveryChannel,
+        deliveryStatus: result.deliveryStatus,
+        firebaseRequired: result.firebaseRequired,
+        maskedDestination: result.maskedDestination,
         registration: {
           email: workEmail.trim(),
           fullName: yourName.trim(),
@@ -265,7 +268,6 @@ export function EmployerRegisterForm() {
   const emailError = shown('workEmail');
   const passwordError = shown('password');
   const confirmError = shown('confirmPassword');
-  const otpError = shown('otpChannel');
   const termsError = shown('terms');
 
   return (
@@ -485,49 +487,6 @@ export function EmployerRegisterForm() {
           </button>
         </AuthField>
 
-        <div className="cb-auth-field" role="group" aria-labelledby="emp-otp-label">
-          <span id="emp-otp-label" className="cb-auth-field__label">
-            Verify via OTP on
-            <span className="cb-auth-required" aria-hidden>
-              *
-            </span>
-          </span>
-          <div className="cb-auth-otp">
-            <button
-              id="emp-otp-mobile"
-              type="button"
-              aria-pressed={otpChannel === 'MOBILE'}
-              aria-describedby={otpError ? 'emp-otp-error' : undefined}
-              onClick={() => setOtpChannel('MOBILE')}
-              className={`cb-auth-otp__btn${otpChannel === 'MOBILE' ? ' is-active' : ''}`}
-            >
-              Mobile OTP
-            </button>
-            <button
-              type="button"
-              aria-pressed={otpChannel === 'EMAIL'}
-              aria-describedby={otpError ? 'emp-otp-error' : undefined}
-              onClick={() => setOtpChannel('EMAIL')}
-              className={`cb-auth-otp__btn${otpChannel === 'EMAIL' ? ' is-active' : ''}`}
-            >
-              Email OTP
-            </button>
-          </div>
-          {otpError ? (
-            <span id="emp-otp-error" role="alert" className="cb-auth-field__error">
-              {otpError}
-            </span>
-          ) : (
-            <p className="cb-auth-field__hint">
-              {!otpChannel
-                ? 'Choose Mobile OTP or Email OTP.'
-                : otpChannel === 'EMAIL'
-                  ? 'A 6-digit OTP will be sent to your work email.'
-                  : 'A 6-digit OTP will be sent to your mobile number.'}
-            </p>
-          )}
-        </div>
-
         <div>
           <label className="cb-auth-check" htmlFor="emp-terms">
             <input
@@ -580,6 +539,7 @@ export function EmployerRegisterForm() {
       >
         Create Employer Account
       </Button>
+      <p className="au-next-step">Next Step: Verify Via OTP</p>
     </form>
   );
 }

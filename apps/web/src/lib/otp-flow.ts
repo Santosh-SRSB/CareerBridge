@@ -1,4 +1,11 @@
-import type { AuthPurpose, OtpChannel, RegistrationDraft } from '@careerbridge/shared';
+import type {
+  AccountKind,
+  AuthPurpose,
+  OtpChannel,
+  OtpDeliveryChannel,
+  OtpDeliveryStatus,
+  RegistrationDraft,
+} from '@careerbridge/shared';
 
 const KEY = 'cb_otp_flow';
 
@@ -10,6 +17,13 @@ export type OtpFlow = {
   purpose: AuthPurpose;
   expiresAt: number;
   registration?: RegistrationDraft;
+  /** Role chosen on the login form; required again when a login OTP is resent. */
+  accountType?: AccountKind;
+  /** Backend-selected waterfall delivery (when present). */
+  deliveryChannel?: OtpDeliveryChannel;
+  deliveryStatus?: OtpDeliveryStatus;
+  firebaseRequired?: boolean;
+  maskedDestination?: string;
 };
 
 export function saveOtpFlow(flow: OtpFlow) {

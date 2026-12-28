@@ -88,7 +88,14 @@ export function PhoneAuthForm({
         email: channel === 'EMAIL' ? email.trim() : undefined,
         accountType,
       });
-      if (channel === 'MOBILE' && !isDevOtpEnabled()) {
+      const firebaseRequired =
+        result.firebaseRequired === true ||
+        (result.firebaseRequired !== false &&
+          result.deliveryChannel !== 'EMAIL' &&
+          result.deliveryChannel !== 'WHATSAPP' &&
+          channel === 'MOBILE' &&
+          !isDevOtpEnabled());
+      if (firebaseRequired) {
         if (!isFirebaseConfigured()) {
           throw new Error('Firebase OTP is not configured yet.');
         }
@@ -96,11 +103,16 @@ export function PhoneAuthForm({
       }
       saveOtpFlow({
         requestId: result.requestId,
-        phone: channel === 'MOBILE' ? phone : '',
-        email: channel === 'EMAIL' ? email.trim() : '',
+        phone,
+        email: channel === 'EMAIL' ? email.trim() : undefined,
         channel,
         purpose,
+        accountType,
         expiresAt: Date.now() + result.expiresIn * 1000,
+        deliveryChannel: result.deliveryChannel,
+        deliveryStatus: result.deliveryStatus,
+        firebaseRequired: result.firebaseRequired,
+        maskedDestination: result.maskedDestination,
       });
       router.push('/verify-otp');
     } catch (err) {
