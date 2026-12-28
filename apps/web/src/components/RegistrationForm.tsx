@@ -25,7 +25,6 @@ import { loadReferralCode, saveReferralCode } from '@/lib/referral-attr';
 import { authErrorMessage } from '@/lib/auth-errors';
 import {
   clearFirebaseOtp,
-  isDevOtpEnabled,
   isFirebaseConfigured,
   sendFirebaseOtp,
 } from '@/lib/firebase';
@@ -37,6 +36,9 @@ import {
 } from '@careerbridge/shared';
 import { LocationSearchSelect } from '@/components/auth/LocationSearchSelect';
 
+// Registration always starts with email; the API waterfall may fall back to WhatsApp or SMS.
+const otpChannel = 'EMAIL' as const;
+
 type Field = keyof CandidateRegistrationErrors;
 
 const FIELD_ORDER: Array<[Field, string]> = [
@@ -45,7 +47,6 @@ const FIELD_ORDER: Array<[Field, string]> = [
   ['email', 'cand-email'],
   ['password', 'cand-password'],
   ['confirmPassword', 'cand-confirm-password'],
-  ['otpChannel', 'cand-otp-mobile'],
   ['terms', 'cand-terms'],
 ];
 
@@ -64,7 +65,6 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [otpChannel, setOtpChannel] = useState<'MOBILE' | 'EMAIL' | null>(null);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [whatsappOptIn, setWhatsappOptIn] = useState(true);
   const [whatsappNotice, setWhatsappNotice] = useState(false);
@@ -86,7 +86,6 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
     setDial(draft.dial || DEFAULT_COUNTRY.dial);
     setNational(draft.national);
     setLocation(draft.location || '');
-    setOtpChannel(draft.otpChannel);
     setAgreedToTerms(draft.agreedToTerms);
     setWhatsappOptIn(draft.whatsappOptIn !== false);
     const pendingPassword = getPendingPassword();
@@ -111,7 +110,6 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
     setLocation('');
     setPassword('');
     setConfirmPassword('');
-    setOtpChannel(null);
     setAgreedToTerms(false);
     setWhatsappOptIn(true);
     setTouched({});
@@ -169,7 +167,7 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
     setLoading(true);
     try {
       const result = await requestOtp({
-        channel: otpChannel!,
+        channel: otpChannel,
         purpose: 'REGISTER',
         accountType: 'CANDIDATE',
         phone,
@@ -185,9 +183,10 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
         ...(replacesRequestId.current ? { replacesRequestId: replacesRequestId.current } : {}),
       });
 
-      if (otpChannel === 'MOBILE' && !isDevOtpEnabled()) {
+      const firebaseRequired = result.firebaseRequired === true;
+      if (firebaseRequired) {
         if (!isFirebaseConfigured()) {
-          throw new Error('Mobile OTP is not available right now. Please try Email OTP or try again later.');
+          throw new Error('Mobile verification is temporarily unavailable. Please try again later.');
         }
         clearFirebaseOtp();
         await sendFirebaseOtp(phone);
@@ -211,9 +210,13 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
         requestId: result.requestId,
         phone,
         email: trimmedEmail,
-        channel: otpChannel!,
+        channel: otpChannel,
         purpose: 'REGISTER',
         expiresAt: Date.now() + result.expiresIn * 1000,
+        deliveryChannel: result.deliveryChannel,
+        deliveryStatus: result.deliveryStatus,
+        firebaseRequired: result.firebaseRequired,
+        maskedDestination: result.maskedDestination,
         registration: {
           email: trimmedEmail,
           fullName: fullName.trim(),
@@ -234,7 +237,6 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
   const emailError = shown('email');
   const passwordError = shown('password');
   const confirmError = shown('confirmPassword');
-  const otpError = shown('otpChannel');
   const termsError = shown('terms');
 
   return (
@@ -381,52 +383,6 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
           </button>
         </AuthField>
 
-        <div className="cb-auth-field" role="group" aria-labelledby="cand-otp-label">
-          <span id="cand-otp-label" className="cb-auth-field__label">
-            Verify via OTP on
-            <span className="cb-auth-required" aria-hidden>
-              *
-            </span>
-          </span>
-          <div className="cb-auth-otp">
-            <button
-              id="cand-otp-mobile"
-              type="button"
-              aria-pressed={otpChannel === 'MOBILE'}
-              aria-describedby={otpError ? 'cand-otp-error' : undefined}
-              onClick={() => setOtpChannel('MOBILE')}
-              className={`cb-auth-otp__btn${otpChannel === 'MOBILE' ? ' is-active' : ''}`}
-            >
-              Mobile OTP
-            </button>
-            <button
-              type="button"
-              aria-pressed={otpChannel === 'EMAIL'}
-              aria-describedby={otpError ? 'cand-otp-error' : undefined}
-              onClick={() => {
-                setOtpChannel('EMAIL');
-                touch('email');
-              }}
-              className={`cb-auth-otp__btn${otpChannel === 'EMAIL' ? ' is-active' : ''}`}
-            >
-              Email OTP
-            </button>
-          </div>
-          {otpError ? (
-            <span id="cand-otp-error" role="alert" className="cb-auth-field__error">
-              {otpError}
-            </span>
-          ) : (
-            <p className="cb-auth-field__hint">
-              {!otpChannel
-                ? 'Choose Mobile OTP or Email OTP.'
-                : otpChannel === 'EMAIL'
-                  ? 'A 6-digit OTP will be sent to your email.'
-                  : 'A 6-digit OTP will be sent to your mobile number.'}
-            </p>
-          )}
-        </div>
-
         <div className="cb-auth-wa">
           <button
             type="button"
@@ -516,6 +472,7 @@ export function RegistrationForm({ referralCode }: { referralCode?: string } = {
       >
         Create Profile
       </Button>
+      <p className="au-next-step">Next Step: Verify Via OTP</p>
     </form>
   );
 }

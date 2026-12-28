@@ -271,21 +271,70 @@ model CareerGap {
 }
 
 model OtpRequest {
-  id           String      @id @default(uuid())
-  phone        String      @default("")
-  email        String?
-  channel      OtpChannel  @default(MOBILE)
-  purpose      AuthPurpose
-  otpHash      String?     @map("otp_hash")
-  payloadJson  String?     @map("payload_json")
-  expiresAt    DateTime    @map("expires_at")
-  verifiedAt   DateTime?   @map("verified_at")
-  attemptCount Int         @default(0) @map("attempt_count")
-  createdAt    DateTime    @default(now()) @map("created_at")
+  id                     String              @id @default(uuid())
+  phone                  String              @default("")
+  email                  String?
+  channel                OtpChannel          @default(MOBILE)
+  purpose                AuthPurpose
+  otpHash                String?             @map("otp_hash")
+  payloadJson            String?             @map("payload_json")
+  expiresAt              DateTime            @map("expires_at")
+  verifiedAt             DateTime?           @map("verified_at")
+  attemptCount           Int                 @default(0) @map("attempt_count")
+  createdAt              DateTime            @default(now()) @map("created_at")
+  /// Waterfall delivery channel currently active for this challenge (separate from legacy OtpChannel).
+  activeDeliveryChannel  OtpDeliveryChannel? @map("active_delivery_channel")
+  /// INITIATED | PENDING | FAILED | FALLBACK | UNKNOWN
+  deliveryStatus         String?             @map("delivery_status")
+  deliveryAttempts       OtpDeliveryAttempt[]
 
   @@index([phone])
   @@index([email])
   @@map("otp_requests")
+}
+
+/// Application-level CareerBridge SMTP send counter (IST day). Not the provider mailbox quota.
+model OtpEmailDailyCounter {
+  dayIst         DateTime @id @map("day_ist")
+  reservedCount  Int      @default(0) @map("reserved_count")
+  confirmedCount Int      @default(0) @map("confirmed_count")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@map("otp_email_daily_counters")
+}
+
+enum OtpDeliveryChannel {
+  EMAIL
+  WHATSAPP
+  FIREBASE
+}
+
+enum OtpDeliveryAttemptStatus {
+  RESERVED
+  SENT
+  FAILED
+  TIMED_OUT
+  SKIPPED
+  PENDING
+  UNKNOWN
+}
+
+model OtpDeliveryAttempt {
+  id                String                    @id @default(uuid())
+  otpRequestId      String                    @map("otp_request_id")
+  channel           OtpDeliveryChannel
+  attemptNo         Int                       @map("attempt_no")
+  status            OtpDeliveryAttemptStatus
+  providerMessageId String?                   @map("provider_message_id")
+  errorCode         String?                   @map("error_code")
+  idempotencyKey    String                    @unique @map("idempotency_key")
+  createdAt         DateTime                  @default(now()) @map("created_at")
+  otpRequest        OtpRequest                @relation(fields: [otpRequestId], references: [id], onDelete: Cascade)
+
+  @@unique([otpRequestId, channel, attemptNo])
+  @@index([otpRequestId])
+  @@index([providerMessageId])
+  @@map("otp_delivery_attempts")
 }
 
 enum JobStatus {

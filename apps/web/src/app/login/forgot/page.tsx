@@ -88,7 +88,8 @@ function ForgotPasswordBody() {
       setMessage(
         result.devOtp
           ? `Code sent. Dev OTP: ${result.devOtp}`
-          : 'We sent a 6-digit code to your email.',
+          : result.message ||
+              'If an account exists for those details, a verification code has been sent.',
       );
     } catch (err) {
       fail(authErrorMessage(err, 'request'));

@@ -197,9 +197,28 @@ export function maskMobileNumber(value: string | null | undefined): string {
   return `${country}${grouped}`;
 }
 
+/** Server-selected delivery channel for the OTP waterfall (distinct from legacy OtpChannel). */
+export type OtpDeliveryChannel = 'EMAIL' | 'WHATSAPP' | 'FIREBASE';
+
+export type OtpDeliveryStatus =
+  | 'INITIATED'
+  | 'PENDING'
+  | 'FAILED'
+  | 'FALLBACK'
+  | 'UNKNOWN';
+
 export type RequestOtpResult = {
   requestId: string;
   expiresIn: number;
+  /** Present when AUTH_OTP_WATERFALL_ENABLED (and always safe for clients to ignore). */
+  deliveryChannel?: OtpDeliveryChannel;
+  deliveryStatus?: OtpDeliveryStatus;
+  deliveryAttempt?: number;
+  maskedDestination?: string;
+  /** Frontend must call Firebase Phone Auth only when true. */
+  firebaseRequired?: boolean;
+  /** Password-reset anti-enumeration copy (same whether or not the account exists). */
+  message?: string;
   devOtp?: string;
 };
 

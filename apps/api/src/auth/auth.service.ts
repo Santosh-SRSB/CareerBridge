@@ -31,10 +31,13 @@ import { requireJwtAccessSecret, requireJwtRefreshSecret } from './jwt-secrets';
 import { isSafeInlinePhoto } from '../candidates/profile-photo.util';
 import { ReferralsService } from '../referrals/referrals.service';
 import { PiiCryptoService } from '../common/crypto/pii-crypto.service';
+import { OtpWaterfallOrchestrator } from './otp/otp-waterfall.orchestrator';
+import { OTP_TTL_SECONDS, MAX_VERIFY_ATTEMPTS } from './otp/otp-waterfall.types';
+import { otpChallengeLockId, otpChallengeLockKey } from './otp/otp-challenge-lock';
 
-const OTP_TTL_SECONDS = 300;
-const MAX_VERIFY_ATTEMPTS = 5;
 const DEV_OTP = '123456';
+const RESET_GENERIC_MESSAGE =
+  'If an account exists for those details, a verification code has been sent.';
 
 function duplicateAccountMessage(hitEmail: boolean) {
   return hitEmail
@@ -54,6 +57,7 @@ export class AuthService {
     private readonly email: EmailService,
     @Inject(forwardRef(() => ReferralsService))
     private readonly referrals: ReferralsService,
+    private readonly waterfall: OtpWaterfallOrchestrator,
     @Optional() private readonly pii?: PiiCryptoService,
   ) {}
 
@@ -83,8 +87,9 @@ export class AuthService {
 
   async requestOtp(dto: RequestOtpDto) {
     const channel = dto.channel;
-    let phone = dto.phone?.trim() || '';
-    const email = dto.email?.trim().toLowerCase();
+    // The DTO only validates the identifier for the chosen channel, so the other may be any type.
+    let phone = typeof dto.phone === 'string' ? dto.phone.trim() : '';
+    let email = typeof dto.email === 'string' ? dto.email.trim().toLowerCase() : '';
     if (!dto.accountType || (dto.accountType !== 'CANDIDATE' && dto.accountType !== 'EMPLOYER')) {
       throw new HttpException(
         {
@@ -96,6 +101,7 @@ export class AuthService {
     }
     const accountType = dto.accountType;
     const userTypes = userTypesForAccount(accountType);
+    const waterfallOn = this.waterfall.isEnabled();
 
     if (email) {
       const platformHit = await this.prisma.user.findFirst({
@@ -115,6 +121,7 @@ export class AuthService {
       }
     }
 
+    let resetAccountMissing = false;
     if (dto.purpose === 'LOGIN' || dto.purpose === 'RESET_PASSWORD') {
       const existing =
         channel === 'EMAIL'
@@ -128,22 +135,29 @@ export class AuthService {
               where: { phone, userType: { in: userTypes } },
             });
       if (!existing) {
-        throw new HttpException(
-          {
-            code: ErrorCode.ACCOUNT_NOT_FOUND,
-            message:
-              channel === 'EMAIL'
-                ? accountType === 'EMPLOYER'
-                  ? 'No employer account found for this email. Register as an employer first.'
-                  : 'No account found for this email. Create your free Career Passport.'
-                : accountType === 'EMPLOYER'
-                  ? 'No employer account found for this number. Register as an employer first.'
-                  : 'No account found for this number. Create your free Career Passport.',
-          },
-          HttpStatus.NOT_FOUND,
-        );
+        if (dto.purpose === 'RESET_PASSWORD') {
+          resetAccountMissing = true;
+        } else {
+          throw new HttpException(
+            {
+              code: ErrorCode.ACCOUNT_NOT_FOUND,
+              message:
+                channel === 'EMAIL'
+                  ? accountType === 'EMPLOYER'
+                    ? 'No employer account found for this email. Register as an employer first.'
+                    : 'No account found for this email. Create your free Career Passport.'
+                  : accountType === 'EMPLOYER'
+                    ? 'No employer account found for this number. Register as an employer first.'
+                    : 'No account found for this number. Create your free Career Passport.',
+            },
+            HttpStatus.NOT_FOUND,
+          );
+        }
+      } else {
+        // Bind both destinations from the stored account — never trust a replacement phone or email.
+        phone = existing.phone;
+        email = existing.email ? existing.email.trim().toLowerCase() : '';
       }
-      phone = existing.phone;
     }
 
     if (dto.purpose === 'REGISTER') {
@@ -194,7 +208,9 @@ export class AuthService {
       );
     }
 
-    if (channel === 'MOBILE' && !this.isDevOtp() && !this.firebase.isConfigured()) {
+    const needsFirebaseReady =
+      !waterfallOn && channel === 'MOBILE' && !this.isDevOtp() && !this.firebase.isConfigured();
+    if (needsFirebaseReady) {
       this.logger.error('Mobile OTP requested but Firebase Admin is not configured.');
       throw new HttpException(
         {
@@ -251,48 +267,116 @@ export class AuthService {
       ? await this.resolvePasswordHash(phone, dto.password, true)
       : null;
 
-    const otpCode =
-      channel === 'EMAIL'
-        ? this.isDevOtp()
-          ? DEV_OTP
-          : String(randomInt(100000, 1000000))
-        : this.isDevOtp()
-          ? DEV_OTP
-          : null;
+    // Anti-enumeration honeypot: non-verifiable challenge; never claims delivery was initiated.
+    // Public reset responses omit delivery metadata so existing/missing accounts share one shape.
+    if (resetAccountMissing) {
+      const honeypot = await this.createChallengeAtomic({
+        purpose: 'RESET_PASSWORD',
+        accountType,
+        // Keep only the looked-up identifier so a decoy cannot expire another account's challenge.
+        phone: channel === 'MOBILE' ? phone : '',
+        email: channel === 'EMAIL' ? email || null : null,
+        channel: 'EMAIL',
+        otpHash: hashToken(`honeypot-${randomUUID()}`),
+        payloadJson: JSON.stringify({ accountType, honeypot: true }),
+      });
+      return {
+        requestId: honeypot.id,
+        expiresIn: OTP_TTL_SECONDS,
+        message: RESET_GENERIC_MESSAGE,
+      };
+    }
+
+    const useServerOtp = waterfallOn || channel === 'EMAIL' || this.isDevOtp();
+    const otpCode = useServerOtp
+      ? this.isDevOtp()
+        ? DEV_OTP
+        : String(randomInt(100000, 1000000))
+      : null;
     const otpHash = otpCode ? hashToken(otpCode) : null;
 
-    const request = await this.prisma.otpRequest.create({
-      data: {
-        phone,
-        email: email || null,
-        channel,
-        purpose: dto.purpose,
-        otpHash,
-        payloadJson: JSON.stringify(
-          dto.purpose === 'REGISTER'
-            ? {
-                email,
-                fullName: dto.fullName?.trim(),
-                location: dto.location?.trim(),
-                city: dto.city?.trim() || dto.location?.trim(),
-                state: dto.state?.trim(),
-                preferredLanguage: dto.preferredLanguage,
-                passwordHash,
-                accountType,
-                companyName: dto.companyName?.trim(),
-                industry: dto.industry?.trim(),
-                gstNumber: normalizedGstin,
-                whatsappOptIn: accountType === 'CANDIDATE' ? Boolean(dto.whatsappOptIn) : false,
-                referralCode:
-                  accountType === 'CANDIDATE' && dto.referralCode
-                    ? String(dto.referralCode).trim().slice(0, 30)
-                    : undefined,
-              }
-            : { accountType },
-        ),
-        expiresAt: new Date(Date.now() + OTP_TTL_SECONDS * 1000),
-      },
+    // Legacy channel field preserved for stored rows; waterfall uses activeDeliveryChannel.
+    const storedChannel = waterfallOn ? (email ? 'EMAIL' : 'MOBILE') : channel;
+
+    const payloadJson = JSON.stringify(
+      dto.purpose === 'REGISTER'
+        ? {
+            email,
+            fullName: dto.fullName?.trim(),
+            location: dto.location?.trim(),
+            city: dto.city?.trim() || dto.location?.trim(),
+            state: dto.state?.trim(),
+            preferredLanguage: dto.preferredLanguage,
+            passwordHash,
+            accountType,
+            companyName: dto.companyName?.trim(),
+            industry: dto.industry?.trim(),
+            gstNumber: normalizedGstin,
+            whatsappOptIn: accountType === 'CANDIDATE' ? Boolean(dto.whatsappOptIn) : false,
+            referralCode:
+              accountType === 'CANDIDATE' && dto.referralCode
+                ? String(dto.referralCode).trim().slice(0, 30)
+                : undefined,
+          }
+        : { accountType },
+    );
+
+    const request = await this.createChallengeAtomic({
+      purpose: dto.purpose,
+      accountType,
+      phone,
+      email: email || null,
+      channel: storedChannel,
+      otpHash,
+      payloadJson,
+      replacesRequestId: dto.replacesRequestId,
     });
+
+    const revealOtp =
+      this.isDevOtp() ||
+      (channel === 'EMAIL' && !this.email.isConfigured() && !this.isDeployedRuntime());
+
+    if (waterfallOn && otpCode) {
+      const delivered = await this.waterfall.deliver({
+        challenge: {
+          id: request.id,
+          phone,
+          email: email || null,
+          purpose: dto.purpose,
+        },
+        otpCode,
+        expiresIn: OTP_TTL_SECONDS,
+        // The browser can only start Firebase SMS for a number the user typed; never reveal a stored one.
+        allowFirebaseFallback:
+          Boolean(phone) &&
+          (dto.purpose === 'REGISTER' || (dto.purpose === 'LOGIN' && channel === 'MOBILE')),
+        revealDevOtp: revealOtp,
+      });
+      if (dto.purpose === 'RESET_PASSWORD') {
+        // Same public shape as honeypot — do not leak delivery channel for reset.
+        return {
+          requestId: delivered.requestId,
+          expiresIn: delivered.expiresIn,
+          message: RESET_GENERIC_MESSAGE,
+          ...(revealOtp && delivered.devOtp ? { devOtp: delivered.devOtp } : {}),
+        };
+      }
+      // Local fixed-OTP mode has no real providers: keep the code verifiable on the server.
+      if (this.isDevOtp() && (delivered.deliveryStatus === 'FAILED' || delivered.firebaseRequired)) {
+        return { ...delivered, firebaseRequired: false };
+      }
+      if (delivered.deliveryStatus === 'FAILED') {
+        throw new HttpException(
+          {
+            code: ErrorCode.INTERNAL_ERROR,
+            message:
+              'We could not deliver a verification code right now. Please try again in a few minutes.',
+          },
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      return delivered;
+    }
 
     if (channel === 'EMAIL' && otpCode) {
       if (!this.isDevOtp() && this.email.isConfigured()) {
@@ -309,23 +393,82 @@ export class AuthService {
       }
     }
 
-    // "Change mobile number": once the new registration OTP is issued, the earlier one can no longer be verified.
-    if (dto.purpose === 'REGISTER' && dto.replacesRequestId && dto.replacesRequestId !== request.id) {
-      await this.prisma.otpRequest.updateMany({
-        where: { id: dto.replacesRequestId, purpose: 'REGISTER', verifiedAt: null },
-        data: { expiresAt: new Date() },
-      });
-    }
-
-    const revealOtp =
-      this.isDevOtp() ||
-      (channel === 'EMAIL' && !this.email.isConfigured() && !this.isDeployedRuntime());
-
     return {
       requestId: request.id,
       expiresIn: OTP_TTL_SECONDS,
       ...(revealOtp && otpCode ? { devOtp: otpCode } : {}),
+      ...(dto.purpose === 'RESET_PASSWORD' ? { message: RESET_GENERIC_MESSAGE } : {}),
     };
+  }
+
+  /**
+   * Atomically create a new OTP challenge and expire prior active ones for the same
+   * (purpose, accountType, phone|email) under a transaction-scoped advisory lock.
+   * Safe across multiple Cloud Run instances (PostgreSQL).
+   *
+   * Unit tests use an in-memory Prisma double; advisory SQL is best-effort no-op there.
+   * Full concurrency proof requires a real local PostgreSQL integration test.
+   */
+  private async createChallengeAtomic(input: {
+    purpose: 'LOGIN' | 'REGISTER' | 'RESET_PASSWORD';
+    accountType: 'CANDIDATE' | 'EMPLOYER';
+    phone: string;
+    email: string | null;
+    channel: 'EMAIL' | 'MOBILE';
+    otpHash: string | null;
+    payloadJson: string;
+    replacesRequestId?: string;
+  }) {
+    const lockKey = otpChallengeLockKey({
+      purpose: input.purpose,
+      accountType: input.accountType,
+      phone: input.phone,
+      email: input.email || undefined,
+    });
+    const lockId = otpChallengeLockId(lockKey);
+    const now = new Date();
+    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+
+    return this.prisma.$transaction(async (tx) => {
+      try {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockId})`;
+      } catch {
+        // In-memory test doubles may not support advisory locks; continue single-threaded.
+      }
+
+      const or: Array<{ phone?: string; email?: string }> = [];
+      if (input.phone) or.push({ phone: input.phone });
+      if (input.email) or.push({ email: input.email });
+      if (or.length) {
+        await tx.otpRequest.updateMany({
+          where: {
+            purpose: input.purpose,
+            verifiedAt: null,
+            expiresAt: { gt: now },
+            OR: or,
+          },
+          data: { expiresAt: now },
+        });
+      }
+      if (input.replacesRequestId && input.purpose === 'REGISTER') {
+        await tx.otpRequest.updateMany({
+          where: { id: input.replacesRequestId, purpose: 'REGISTER', verifiedAt: null },
+          data: { expiresAt: now },
+        });
+      }
+
+      return tx.otpRequest.create({
+        data: {
+          phone: input.phone,
+          email: input.email,
+          channel: input.channel,
+          purpose: input.purpose,
+          otpHash: input.otpHash,
+          payloadJson: input.payloadJson,
+          expiresAt,
+        },
+      });
+    });
   }
 
   async verifyOtp(dto: VerifyOtpDto) {
@@ -388,19 +531,31 @@ export class AuthService {
       );
     }
 
-    const session = await this.upsertUserAndIssue(
-      phone,
-      firebaseUid,
-      request.purpose,
-      request.payloadJson,
-    );
-
-    await this.prisma.otpRequest.update({
-      where: { id: request.id },
-      data: { verifiedAt: new Date() },
+    // Claim the challenge before issuing anything, so a resend or a parallel verify cannot also win.
+    const claimedAt = new Date();
+    const marked = await this.prisma.otpRequest.updateMany({
+      where: {
+        id: request.id,
+        verifiedAt: null,
+        expiresAt: { gt: claimedAt },
+      },
+      data: { verifiedAt: claimedAt },
     });
+    if (marked.count === 0) {
+      throw new HttpException(
+        { code: ErrorCode.OTP_EXPIRED, message: OTP_EXPIRED_MESSAGE },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
 
-    return session;
+    try {
+      return await this.upsertUserAndIssue(phone, firebaseUid, request.purpose, request.payloadJson);
+    } catch (err) {
+      await this.prisma.otpRequest
+        .updateMany({ where: { id: request.id, verifiedAt: claimedAt }, data: { verifiedAt: null } })
+        .catch(() => undefined);
+      throw err;
+    }
   }
 
   private async resolveIdentity(
@@ -411,22 +566,28 @@ export class AuthService {
       channel: string;
       otpHash: string | null;
       payloadJson?: string | null;
+      activeDeliveryChannel?: string | null;
     },
   ) {
-    const allowServerOtp = request.channel === 'EMAIL' || this.isDevOtp();
+    const firebaseFallback = request.activeDeliveryChannel === 'FIREBASE';
+    // Server OTP (email / WhatsApp waterfall). After Firebase fallback only the ID token is accepted.
+    const allowServerOtp = Boolean(request.otpHash) && (!firebaseFallback || this.isDevOtp());
     if (allowServerOtp && dto.otp && request.otpHash && hashToken(dto.otp) === request.otpHash) {
       const kind = parseRegistration(request.payloadJson)?.accountType;
       const role = kind === 'EMPLOYER' ? 'EMPLOYER' : 'CANDIDATE';
       return {
         firebaseUid:
-          request.channel === 'EMAIL'
+          request.email
             ? `email_${role}_${request.email}`
             : `otp_${role}_${request.phone}`,
         phone: request.phone,
       };
     }
 
-    if (request.channel === 'MOBILE' && dto.idToken) {
+    const allowFirebase = request.activeDeliveryChannel
+      ? firebaseFallback
+      : request.channel === 'MOBILE' || !request.otpHash;
+    if (allowFirebase && dto.idToken) {
       const decoded = await this.firebase.verifyIdToken(dto.idToken);
       const phone = decoded.phone_number;
       if (!phone) {
@@ -805,10 +966,13 @@ export class AuthService {
       data: { attemptCount: { increment: 1 } },
     });
 
+    const resetPayload = parseRegistration(request.payloadJson);
     const otpOk =
       Boolean(dto.otp) &&
       Boolean(request.otpHash) &&
-      hashToken(dto.otp) === request.otpHash;
+      hashToken(dto.otp) === request.otpHash &&
+      !resetPayload?.honeypot &&
+      (!resetPayload?.accountType || resetPayload.accountType === dto.accountType);
     if (!otpOk) {
       throw new HttpException(
         {
@@ -842,15 +1006,36 @@ export class AuthService {
       );
     }
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: await hashPassword(dto.password) },
+    // Never touch externalAuthId / Firebase identity during password reset.
+    const passwordHash = await hashPassword(dto.password);
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const marked = await tx.otpRequest.updateMany({
+        where: {
+          id: request.id,
+          verifiedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        data: { verifiedAt: new Date() },
+      });
+      if (marked.count === 0) {
+        return 'expired' as const;
+      }
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      });
+      await tx.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      return 'ok' as const;
     });
-
-    await this.prisma.otpRequest.update({
-      where: { id: request.id },
-      data: { verifiedAt: new Date() },
-    });
+    if (outcome === 'expired') {
+      throw new HttpException(
+        { code: ErrorCode.OTP_EXPIRED, message: OTP_EXPIRED_MESSAGE },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
 
     // No `success` key: RequestIdInterceptor passes such objects through unwrapped, and clients read `data`.
     return { message: 'Password updated. You can sign in now.' };
@@ -1150,6 +1335,7 @@ function parseRegistration(payloadJson?: string | null) {
       preferredLanguage?: string;
       passwordHash?: string;
       accountType?: 'CANDIDATE' | 'EMPLOYER';
+      honeypot?: boolean;
       companyName?: string;
       industry?: string;
       gstNumber?: string;

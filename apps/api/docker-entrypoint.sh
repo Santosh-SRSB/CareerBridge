@@ -18,21 +18,26 @@ if [ -z "${DATABASE_URL:-}" ] && [ -n "${DB_PASSWORD:-}" ]; then
 fi
 
 # Always apply pending Prisma migrations on boot (additive only; never db push / reset).
-# PROD may still have RUN_PRISMA_MIGRATE=false in Cloud Run env; ignore that flag so
-# image deploys can ship schema without needing run.revisions.list to update env vars.
-# A failed migration stops startup. Fix the migration and redeploy.
+# A failed migration MUST stop this process before the API listens.
+# Cloud Run: if the container exits before binding the port, the revision never becomes Ready;
+# traffic stays on the previous Ready revision (verify rollout policy on deploy — do not assume
+# a hung/half-started process is unreachable). Health (/health) is registered only after Nest boots,
+# which is after this entrypoint's migrate step succeeds.
 if [ -z "${DATABASE_URL:-}" ]; then
   echo "DATABASE_URL is not set; refusing to start (required for prisma migrate deploy)." >&2
   exit 1
 fi
-# DEV-only history mismatch (190000 vs 180000 referral; orphan Kaizentrix row). Idempotent no-op on PROD.
+
+# DEV-only history mismatch repair (190000 vs 180000 referral; orphan Kaizentrix row).
+# Idempotent no-op when history is already clean. Repair failure on DEV is logged and migrate
+# is still attempted; migrate failure itself is always fail-closed (all environments).
 echo "entrypoint: node=$(node -v) pwd=$(pwd)"
 ls -la ./scripts ./generated/prisma/index.js ./prisma/schema.prisma 2>&1 || true
 if [ -f ./scripts/repair-referral-migration-history.cjs ]; then
   echo "entrypoint: repairing referral migration history…"
   if ! node ./scripts/repair-referral-migration-history.cjs; then
     if [ "${K_SERVICE:-}" = "careerbridge-api-dev" ]; then
-      echo "entrypoint: repair failed on DEV; continuing to migrate/boot" >&2
+      echo "entrypoint: repair failed on DEV; continuing to migrate (migrate remains fail-closed)" >&2
     else
       echo "entrypoint: referral migration history repair failed; refusing to start." >&2
       exit 1
@@ -43,16 +48,11 @@ else
 fi
 
 echo "entrypoint: running prisma migrate deploy…"
-if npx --yes prisma@6 migrate deploy --schema=./prisma/schema.prisma; then
-  echo "entrypoint: migrations ok"
-elif [ "${K_SERVICE:-}" = "careerbridge-api-dev" ]; then
-  # DEV-only soft continue (K_SERVICE set by Cloud Run). PROD service name differs — hard-fail.
-  echo "entrypoint: migrate deploy failed on DEV after repair; continuing boot (DEV soft path)" >&2
-else
-  echo "entrypoint: prisma migrate deploy failed; refusing to start." >&2
+if ! npx --yes prisma@6 migrate deploy --schema=./prisma/schema.prisma; then
+  echo "entrypoint: prisma migrate deploy failed; refusing to start (fail-closed)." >&2
   exit 1
 fi
+echo "entrypoint: migrations ok"
 echo "entrypoint: starting API"
-
 
 exec node dist/main.js

@@ -4,9 +4,10 @@ import { FormEvent, type MouseEvent, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AuthScreen } from '@/components/auth/AuthScreen';
+import { OtpChannelLoader } from '@/components/auth/OtpChannelLoader';
 import { OtpInput } from '@/components/OtpInput';
 import { Button } from '@/components/ui/Button';
-import { clearOtpFlow, getOtpFlow, saveOtpFlow } from '@/lib/otp-flow';
+import { clearOtpFlow, getOtpFlow, saveOtpFlow, type OtpFlow } from '@/lib/otp-flow';
 import { clearPendingPassword, getPendingPassword } from '@/lib/pending-password';
 import { clearRegistrationDraft, markRegistrationDraftForChange } from '@/lib/registration-draft';
 import { requestOtp, verifyOtp } from '@/lib/api';
@@ -42,6 +43,7 @@ export default function VerifyOtpPage() {
   const [registering, setRegistering] = useState(false);
   const [ready, setReady] = useState(false);
   const [expiryKey, setExpiryKey] = useState(0);
+  const [delivery, setDelivery] = useState<Pick<OtpFlow, 'deliveryChannel' | 'maskedDestination'>>({});
   const formRef = useRef<HTMLFormElement | null>(null);
   const autoSubmittedRef = useRef('');
 
@@ -54,6 +56,7 @@ export default function VerifyOtpPage() {
     setPhone(flow.phone);
     setEmail(flow.email || '');
     setChannel(flow.channel || 'MOBILE');
+    setDelivery({ deliveryChannel: flow.deliveryChannel, maskedDestination: flow.maskedDestination });
     setBackHref(
       flow.registration?.accountType === 'EMPLOYER'
         ? '/register?role=employer'
@@ -61,17 +64,23 @@ export default function VerifyOtpPage() {
           ? '/register?role=candidate'
           : '/login',
     );
-    setRole(flow.registration?.accountType === 'EMPLOYER' ? 'employer' : 'candidate');
+    setRole((flow.registration?.accountType ?? flow.accountType) === 'EMPLOYER' ? 'employer' : 'candidate');
     setRegistering(flow.purpose === 'REGISTER');
     setSecondsLeft(Math.max(0, Math.ceil((flow.expiresAt - Date.now()) / 1000)));
     setReady(true);
 
-    // Reuse an existing Firebase SMS session when possible (avoids a second slow send).
-    const otpChannel = flow.channel;
+    // Firebase SMS only when backend requires it (waterfall) or legacy MOBILE without delivery metadata.
     const otpPhone = flow.phone;
+    const needsFirebase =
+      flow.firebaseRequired === true ||
+      (flow.firebaseRequired !== false &&
+        flow.deliveryChannel !== 'EMAIL' &&
+        flow.deliveryChannel !== 'WHATSAPP' &&
+        flow.channel !== 'EMAIL' &&
+        !isDevOtpEnabled());
     let cancelled = false;
     async function ensureFirebaseSms() {
-      if (otpChannel === 'EMAIL' || isDevOtpEnabled()) return;
+      if (!needsFirebase) return;
       if (!otpPhone || hasFirebaseOtpConfirmation(otpPhone)) return;
       try {
         if (!isFirebaseConfigured()) {
@@ -111,10 +120,19 @@ export default function VerifyOtpPage() {
     return () => clearInterval(timer);
   }, [ready, expiryKey]);
 
-  const isEmailChannel = channel === 'EMAIL';
-  const verifyTitle = isEmailChannel ? 'Verify your email' : 'Verify your mobile number';
-  const destination = isEmailChannel ? email : maskMobileNumber(phone);
-  const changeLabel = isEmailChannel ? 'Change email' : 'Change mobile number';
+  const { deliveryChannel, maskedDestination } = delivery;
+  const isEmailChannel = deliveryChannel === 'EMAIL' || (!deliveryChannel && channel === 'EMAIL');
+  const isWhatsAppChannel = deliveryChannel === 'WHATSAPP';
+  const verifyTitle = isWhatsAppChannel
+    ? 'Verify via WhatsApp'
+    : isEmailChannel
+      ? 'Verify your email'
+      : 'Verify your mobile number';
+  const destination =
+    maskedDestination ||
+    (isEmailChannel ? email : maskMobileNumber(phone));
+  // This link edits the identifier the user typed, which may differ from the delivery channel.
+  const changeLabel = channel === 'EMAIL' ? 'Change email' : 'Change mobile number';
 
   function otpExpired(flow: { expiresAt: number }) {
     return flow.expiresAt <= Date.now();
@@ -146,13 +164,20 @@ export default function VerifyOtpPage() {
     setErrorCode('');
     setLoading(true);
     try {
-      const result =
-        flow.channel === 'EMAIL' || isDevOtpEnabled()
-          ? await verifyOtp({ requestId: flow.requestId, otp })
-          : await verifyOtp({
+      const useServerOtp =
+        flow.channel === 'EMAIL' ||
+        flow.deliveryChannel === 'EMAIL' ||
+        flow.deliveryChannel === 'WHATSAPP' ||
+        isDevOtpEnabled() ||
+        flow.firebaseRequired === false;
+      const result = useServerOtp && !flow.firebaseRequired
+        ? await verifyOtp({ requestId: flow.requestId, otp })
+        : flow.firebaseRequired || (flow.channel !== 'EMAIL' && !isDevOtpEnabled() && !flow.deliveryChannel)
+          ? await verifyOtp({
               requestId: flow.requestId,
               idToken: await confirmFirebaseOtp(otp),
-            });
+            })
+          : await verifyOtp({ requestId: flow.requestId, otp });
       const action = resolvePostOtpAuthAction(
         result,
         flow.purpose,
@@ -215,9 +240,16 @@ export default function VerifyOtpPage() {
         email: flow.email,
         ...(flow.registration
           ? { ...flow.registration, password: password || undefined }
-          : {}),
+          : { accountType: flow.accountType }),
       });
-      if (flow.channel !== 'EMAIL' && !isDevOtpEnabled()) {
+      const firebaseRequired =
+        result.firebaseRequired === true ||
+        (result.firebaseRequired !== false &&
+          result.deliveryChannel !== 'EMAIL' &&
+          result.deliveryChannel !== 'WHATSAPP' &&
+          flow.channel !== 'EMAIL' &&
+          !isDevOtpEnabled());
+      if (firebaseRequired) {
         if (!isFirebaseConfigured()) {
           throw new Error('Firebase OTP is not configured yet.');
         }
@@ -227,7 +259,12 @@ export default function VerifyOtpPage() {
         ...flow,
         requestId: result.requestId,
         expiresAt: Date.now() + result.expiresIn * 1000,
+        deliveryChannel: result.deliveryChannel,
+        deliveryStatus: result.deliveryStatus,
+        firebaseRequired: result.firebaseRequired,
+        maskedDestination: result.maskedDestination,
       });
+      setDelivery({ deliveryChannel: result.deliveryChannel, maskedDestination: result.maskedDestination });
       setSecondsLeft(result.expiresIn);
       setExpiryKey((value) => value + 1);
       autoSubmittedRef.current = '';
@@ -267,6 +304,8 @@ export default function VerifyOtpPage() {
       <p className="au-sub">
         Enter the 6-digit OTP sent to <strong>{destination}</strong>
       </p>
+
+      {expired ? null : <OtpChannelLoader />}
 
       <form
         ref={formRef}
@@ -331,8 +370,6 @@ export default function VerifyOtpPage() {
         <p className="au-hint">
           Local OTP mode is on. Use code <strong>123456</strong>.
         </p>
-      ) : isEmailChannel ? (
-        <p className="au-hint">Check your email inbox (and spam) for the 6-digit CareerBridge code.</p>
       ) : null}
     </AuthScreen>
   );

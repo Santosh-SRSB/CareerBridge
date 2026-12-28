@@ -218,6 +218,25 @@ describe('email logo URL and links', () => {
     assert.equal(resolveEmailLogoUrl({ EMAIL_LOGO_URL: 'file:///C:/logo.png' }), EMAIL_LOGO_FALLBACK_URL);
   });
 
+  it('a quota counter outage blocks only enforced waterfall OTP mail', async () => {
+    const quota = (enabled: boolean) => ({
+      waterfallEnabled: () => enabled,
+      reserve: async () => { throw new Error('counter down'); },
+      confirmSuccess: async () => undefined,
+    });
+    const legacy = service();
+    (legacy as any).smtpQuota = quota(false);
+    await legacy.sendOtp('c@example.test', '482913');
+    assert.equal(legacy.sent.length, 1);
+
+    const enforced = service();
+    (enforced as any).smtpQuota = quota(true);
+    await assert.rejects(enforced.sendOtp('c@example.test', '482913'));
+    assert.equal(enforced.sent.length, 0);
+    await EMAILS[1].send(enforced);
+    assert.equal(enforced.sent.length, 1);
+  });
+
   it('never turns non-http values into links', () => {
     assert.equal(safeHref('javascript:alert(1)'), '#');
     assert.equal(safeHref(''), '#');

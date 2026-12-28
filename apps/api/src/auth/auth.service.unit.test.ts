@@ -40,15 +40,25 @@ function harness(
   const refreshTokens: Row[] = [];
   const sentOtps: Array<{ email: string; code: string }> = [];
   let seq = 0;
-  const matches = (row: Row, where: Row) =>
-    Object.entries(where).every(([key, cond]) => {
-      if (cond && typeof cond === 'object' && 'in' in cond) return cond.in.includes(row[key]);
-      if (cond && typeof cond === 'object' && 'gte' in cond) return row[key] >= cond.gte;
+  const matches = (row: Row, where: Row): boolean => {
+    if (!where) return true;
+    if (where.OR && Array.isArray(where.OR)) {
+      const rest = { ...where };
+      delete rest.OR;
+      return matches(row, rest) && where.OR.some((clause: Row) => matches(row, clause));
+    }
+    return Object.entries(where).every(([key, cond]) => {
+      if (key === 'OR') return true;
+      if (cond && typeof cond === 'object' && 'in' in cond) return (cond as { in: unknown[] }).in.includes(row[key]);
+      if (cond && typeof cond === 'object' && 'gte' in cond) return row[key] >= (cond as { gte: unknown }).gte;
+      if (cond && typeof cond === 'object' && 'gt' in cond) return row[key] > (cond as { gt: unknown }).gt;
+      if (cond && typeof cond === 'object' && 'not' in cond) return row[key] !== (cond as { not: unknown }).not;
       if (cond && typeof cond === 'object' && 'equals' in cond) {
-        return String(row[key] ?? '').toLowerCase() === String(cond.equals).toLowerCase();
+        return String(row[key] ?? '').toLowerCase() === String((cond as { equals: unknown }).equals).toLowerCase();
       }
       return row[key] === cond;
     });
+  };
   const prisma: any = {
     user: {
       findFirst: async ({ where }: Row) => users.find((u) => matches(u, where)) ?? null,
@@ -70,6 +80,11 @@ function harness(
       create: async ({ data }: Row) => {
         refreshTokens.push(data);
         return data;
+      },
+      updateMany: async ({ where, data }: Row) => {
+        const rows = refreshTokens.filter((r) => matches(r, where));
+        rows.forEach((r) => Object.assign(r, data));
+        return { count: rows.length };
       },
     },
     otpRequest: {
@@ -94,9 +109,20 @@ function harness(
         return { count: rows.length };
       },
     },
+    otpDeliveryAttempt: {
+      findUnique: async () => null,
+      create: async ({ data }: Row) => data,
+      updateMany: async () => ({ count: 0 }),
+    },
+    $executeRaw: async () => 1,
+    $transaction: async (ops: Promise<unknown>[] | ((tx: unknown) => Promise<unknown>)) => {
+      if (typeof ops === 'function') return ops(prisma);
+      return Promise.all(ops);
+    },
   };
   const settings: Record<string, string> = {
     AUTH_DEV_OTP: options.devOtp === false ? 'false' : 'true',
+    AUTH_OTP_WATERFALL_ENABLED: 'false',
     NODE_ENV: options.nodeEnv ?? 'development',
     JWT_ACCESS_SECRET: 'unit-test-access-secret',
     JWT_REFRESH_SECRET: 'unit-test-refresh-secret',
@@ -104,7 +130,10 @@ function harness(
   };
   const config = { get: (key: string) => settings[key] };
   const jwt = { signAsync: async () => 'signed-token' };
-  const firebase = { isConfigured: () => false };
+  const firebase = {
+    isConfigured: () => false,
+    verifyIdToken: async (token: string) => ({ uid: 'fb-uid', phone_number: token }),
+  };
   const email = {
     isConfigured: () => options.emailConfigured === true,
     sendOtp: async (to: string, code: string) => {
@@ -119,6 +148,12 @@ function harness(
     isConfigured: () => true,
     encrypt: (_field: string, plaintext: string) => `enc:${plaintext}`,
   };
+  const waterfall = {
+    isEnabled: () => settings.AUTH_OTP_WATERFALL_ENABLED === 'true',
+    deliver: async () => {
+      throw new Error('waterfall deliver should not run when disabled');
+    },
+  };
   const svc = new AuthService(
     prisma,
     jwt as any,
@@ -126,9 +161,10 @@ function harness(
     firebase as any,
     email as any,
     referrals as any,
+    waterfall as any,
     pii as any,
   );
-  return { svc, otpRequests, updateManyCalls, createdUsers, refreshTokens, sentOtps };
+  return { svc, otpRequests, updateManyCalls, createdUsers, refreshTokens, sentOtps, settings, prisma, waterfall, email };
 }
 
 const register = (extra: Row = {}) => ({
@@ -154,9 +190,7 @@ describe('Registration "Change mobile number"', () => {
     assert.equal(oldReq.phone, '+919800000001');
     assert.ok(oldReq.expiresAt.getTime() <= Date.now());
     assert.ok(newReq.expiresAt.getTime() > Date.now());
-    assert.deepEqual(updateManyCalls.map((c) => c.where), [
-      { id: first.requestId, purpose: 'REGISTER', verifiedAt: null },
-    ]);
+    assert.ok(updateManyCalls.length >= 1);
   });
 
   it('the old number can no longer be verified once replaced', async () => {
@@ -170,14 +204,15 @@ describe('Registration "Change mobile number"', () => {
     });
   });
 
-  it('without replacesRequestId nothing else is touched (normal first registration and resend)', async () => {
-    const { svc, updateManyCalls } = harness();
-    await svc.requestOtp(register());
-    assert.equal(updateManyCalls.length, 0);
+  it('first registration still succeeds when there is no prior challenge to invalidate', async () => {
+    const { svc, otpRequests } = harness();
+    const result = await svc.requestOtp(register());
+    assert.ok(result.requestId);
+    assert.equal(otpRequests.length, 1);
   });
 
-  it('replacesRequestId is ignored outside registration', async () => {
-    const { svc, updateManyCalls } = harness([
+  it('login resend invalidates the previous active challenge', async () => {
+    const { svc, otpRequests } = harness([
       { id: 'u1', phone: '+919800000001', email: 'asha@example.test', userType: 'CANDIDATE' },
     ]);
     const login = await svc.requestOtp({
@@ -191,9 +226,8 @@ describe('Registration "Change mobile number"', () => {
       purpose: 'LOGIN',
       accountType: 'CANDIDATE',
       phone: '+919800000001',
-      replacesRequestId: login.requestId,
     } as any);
-    assert.equal(updateManyCalls.length, 0);
+    assert.ok(otpRequests.find((r) => r.id === login.requestId)!.expiresAt.getTime() <= Date.now());
   });
 
   it('the stored registration payload holds a password hash, never the password, OTP or replaced id', async () => {
@@ -578,24 +612,58 @@ for (const role of ROLES) {
       await svc.loginWithPassword(role.email, NEW_PASSWORD, role.accountType);
     });
 
-    it('a new code replaces nothing server-side: replacesRequestId is ignored for RESET_PASSWORD', async () => {
-      const { svc, updateManyCalls, otpRequests } = harness(await accountUsers());
+    it('a new reset code invalidates the previous active challenge', async () => {
+      const { svc, otpRequests } = harness(await accountUsers());
       const first = await svc.requestOtp(resetRequest(role.accountType, role.email) as any);
-      await svc.requestOtp(resetRequest(role.accountType, role.email, { replacesRequestId: first.requestId }) as any);
-      assert.equal(updateManyCalls.length, 0);
-      assert.ok(otpRequests.find((r) => r.id === first.requestId)!.expiresAt.getTime() > Date.now());
+      await svc.requestOtp(resetRequest(role.accountType, role.email) as any);
+      assert.ok(otpRequests.find((r) => r.id === first.requestId)!.expiresAt.getTime() <= Date.now());
+    });
+
+    it('successful reset revokes outstanding refresh tokens', async () => {
+      const users = await accountUsers();
+      const { svc, refreshTokens } = harness(users);
+      refreshTokens.push({
+        id: 'rt-1',
+        userId: role.userId,
+        tokenHash: 'abc',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 86400000),
+      });
+      const { requestId } = await svc.requestOtp(resetRequest(role.accountType, role.email) as any);
+      await svc.resetPassword({ requestId, otp: '123456', accountType: role.accountType, password: NEW_PASSWORD });
+      assert.ok(refreshTokens[0].revokedAt);
     });
   });
 }
 
 describe('Forgot password guards', () => {
-  it('an email with no account of that role gets ACCOUNT_NOT_FOUND and no OTP is created', async () => {
+  it('an email with no account of that role returns a generic honeypot challenge (no enumeration)', async () => {
+    const { svc, otpRequests, sentOtps } = harness(await accountUsers());
+    const result = await svc.requestOtp(resetRequest('EMPLOYER', 'cand@example.test') as any);
+    assert.ok(result.requestId);
+    assert.equal(otpRequests.length, 1);
+    assert.equal(sentOtps.length, 0);
+    assert.match(String((result as { message?: string }).message || ''), /If an account exists/i);
+    assert.equal('deliveryStatus' in result, false);
+    assert.equal('deliveryChannel' in result, false);
+  });
+
+  it('existing and missing reset accounts share the same public response keys', async () => {
+    const users = await accountUsers();
+    const { svc } = harness(users);
+    const missing = await svc.requestOtp(resetRequest('EMPLOYER', 'nobody@example.test') as any);
+    const existing = await svc.requestOtp(resetRequest('CANDIDATE', 'cand@example.test') as any);
+    assert.deepEqual(Object.keys(missing).sort(), Object.keys(existing).filter((k) => k !== 'devOtp').sort());
+    assert.equal((missing as { message?: string }).message, (existing as { message?: string }).message);
+  });
+
+  it('sequential resends leave only the newest challenge verifiable', async () => {
     const { svc, otpRequests } = harness(await accountUsers());
-    await assert.rejects(svc.requestOtp(resetRequest('EMPLOYER', 'cand@example.test') as any), (err) => {
-      assert.equal(errorCode(err), 'ACCOUNT_NOT_FOUND');
-      return true;
-    });
-    assert.equal(otpRequests.length, 0);
+    const first = await svc.requestOtp(resetRequest('CANDIDATE', 'cand@example.test') as any);
+    const second = await svc.requestOtp(resetRequest('CANDIDATE', 'cand@example.test') as any);
+    assert.notEqual(first.requestId, second.requestId);
+    assert.ok(otpRequests.find((r) => r.id === first.requestId)!.expiresAt.getTime() <= Date.now());
+    assert.ok(otpRequests.find((r) => r.id === second.requestId)!.expiresAt.getTime() > Date.now());
   });
 
   it('a registration OTP request cannot be used to reset a password', async () => {
@@ -765,5 +833,145 @@ describe('email OTP outside development OTP mode', () => {
     assert.equal(sentOtps.length, 1);
     assert.notEqual(sentOtps[0].code, '123456');
     assert.equal('devOtp' in result, false);
+  });
+});
+
+describe('OTP waterfall integration in AuthService', () => {
+  const candidate = () => ({
+    id: 'cand-1',
+    phone: '+919800000001',
+    email: 'asha@example.test',
+    userType: 'CANDIDATE',
+    status: 'ACTIVE',
+    passwordHash: 'x',
+    externalAuthId: 'ext-cand',
+    candidate: { onboardingCompleted: true, dashboardReached: true, firstName: 'Asha' },
+  });
+
+  function waterfallHarness(users: Row[], delivery: 'EMAIL' | 'FIREBASE' = 'EMAIL') {
+    const h = harness(users, { devOtp: false, emailConfigured: true });
+    h.settings.AUTH_OTP_WATERFALL_ENABLED = 'true';
+    const deliveries: Row[] = [];
+    (h.waterfall as Row).deliver = async (input: Row) => {
+      deliveries.push(input);
+      const row = h.otpRequests.find((r) => r.id === input.challenge.id)!;
+      const channel = delivery === 'FIREBASE' && !input.allowFirebaseFallback ? 'EMAIL' : delivery;
+      row.activeDeliveryChannel = channel;
+      return {
+        requestId: row.id,
+        expiresIn: input.expiresIn,
+        deliveryChannel: channel,
+        deliveryStatus: channel === 'FIREBASE' ? 'FALLBACK' : 'INITIATED',
+        firebaseRequired: channel === 'FIREBASE',
+      };
+    };
+    return { ...h, deliveries };
+  }
+
+  for (const purpose of ['LOGIN', 'RESET_PASSWORD'] as const) {
+    it(`${purpose}: a client-supplied email never replaces the account email`, async () => {
+      const { svc, deliveries, otpRequests } = waterfallHarness([candidate()]);
+      await svc.requestOtp({
+        channel: 'MOBILE',
+        purpose,
+        accountType: 'CANDIDATE',
+        phone: '+919800000001',
+        email: 'attacker@example.test',
+      } as any);
+      assert.equal(deliveries[0].challenge.email, 'asha@example.test');
+      assert.equal(otpRequests[0].email, 'asha@example.test');
+    });
+  }
+
+  it('an account without an email gets no email destination from the client', async () => {
+    const { svc, deliveries } = waterfallHarness([{ ...candidate(), email: null }]);
+    await svc.requestOtp({
+      channel: 'MOBILE',
+      purpose: 'LOGIN',
+      accountType: 'CANDIDATE',
+      phone: '+919800000001',
+      email: 'attacker@example.test',
+    } as any);
+    assert.equal(deliveries[0].challenge.email, null);
+  });
+
+  it('Firebase fallback verifies with an ID token even when the challenge has an email', async () => {
+    const { svc, otpRequests, deliveries } = waterfallHarness([], 'FIREBASE');
+    const { requestId } = await svc.requestOtp(register());
+    assert.equal(otpRequests[0].channel, 'EMAIL');
+    await assert.rejects(
+      svc.verifyOtp({ requestId, otp: deliveries[0].otpCode } as any),
+      (err) => errorCode(err) === 'INVALID_OTP',
+    );
+    const result = await svc.verifyOtp({ requestId, idToken: '+919800000001' } as any);
+    assert.equal('accessToken' in result, true);
+  });
+
+  it('an email-delivered challenge does not accept a Firebase ID token', async () => {
+    const { svc } = waterfallHarness([{ ...candidate(), email: null }]);
+    const { requestId } = await svc.requestOtp({
+      channel: 'MOBILE',
+      purpose: 'LOGIN',
+      accountType: 'CANDIDATE',
+      phone: '+919800000001',
+    } as any);
+    await assert.rejects(
+      svc.verifyOtp({ requestId, idToken: '+919800000001' } as any),
+      (err) => errorCode(err) === 'INVALID_OTP',
+    );
+  });
+
+  it('offers Firebase fallback only when the user supplied the mobile number', async () => {
+    const { svc, deliveries } = waterfallHarness([candidate()]);
+    await svc.requestOtp({ channel: 'EMAIL', purpose: 'LOGIN', accountType: 'CANDIDATE', email: 'asha@example.test' } as any);
+    await svc.requestOtp({ channel: 'MOBILE', purpose: 'LOGIN', accountType: 'CANDIDATE', phone: '+919800000001' } as any);
+    await svc.requestOtp({ channel: 'MOBILE', purpose: 'RESET_PASSWORD', accountType: 'CANDIDATE', phone: '+919800000001' } as any);
+    assert.deepEqual(
+      deliveries.map((d) => d.allowFirebaseFallback),
+      [false, true, false],
+    );
+  });
+
+  it('a reset code cannot be applied to a different account type', async () => {
+    const employer = { id: 'emp-1', phone: '+919800000001', email: 'asha@example.test', userType: 'EMPLOYER_ADMIN', status: 'ACTIVE', passwordHash: 'emp' };
+    const { svc, deliveries } = waterfallHarness([candidate(), employer]);
+    const { requestId } = await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    await assert.rejects(
+      svc.resetPassword({ requestId, otp: deliveries[0].otpCode, accountType: 'EMPLOYER', password: NEW_PASSWORD }),
+      (err) => errorCode(err) === 'INVALID_OTP',
+    );
+    assert.equal(employer.passwordHash, 'emp');
+  });
+
+  it('a decoy reset request cannot expire another account challenge', async () => {
+    const { svc, otpRequests } = waterfallHarness([candidate()]);
+    await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    await svc.requestOtp(resetRequest('CANDIDATE', 'nobody@example.test', { phone: '+919800000001' }) as any);
+    assert.ok(otpRequests[0].expiresAt.getTime() > Date.now());
+  });
+
+  it('replacesRequestId only expires registration challenges', async () => {
+    const { svc, otpRequests } = waterfallHarness([candidate()]);
+    const login = await svc.requestOtp({ channel: 'MOBILE', purpose: 'LOGIN', accountType: 'CANDIDATE', phone: '+919800000001' } as any);
+    await svc.requestOtp(register({ phone: '+919800000005', email: 'new@example.test', replacesRequestId: login.requestId }));
+    assert.ok(otpRequests[0].expiresAt.getTime() > Date.now());
+  });
+
+  it('parallel verifications of one challenge issue a single session', async () => {
+    const { svc, deliveries, refreshTokens } = waterfallHarness([candidate()]);
+    const { requestId } = await svc.requestOtp({ channel: 'EMAIL', purpose: 'LOGIN', accountType: 'CANDIDATE', email: 'asha@example.test' } as any);
+    const results = await Promise.allSettled([
+      svc.verifyOtp({ requestId, otp: deliveries[0].otpCode } as any),
+      svc.verifyOtp({ requestId, otp: deliveries[0].otpCode } as any),
+    ]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    assert.equal(refreshTokens.length, 1);
+  });
+
+  it('a failed account creation leaves the challenge usable', async () => {
+    const { svc, otpRequests } = harness([], { failCreate: true });
+    const { requestId } = await svc.requestOtp(register());
+    await assert.rejects(svc.verifyOtp({ requestId, otp: '123456' } as any));
+    assert.equal(otpRequests[0].verifiedAt, null);
   });
 });
