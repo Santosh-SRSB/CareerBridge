@@ -208,11 +208,20 @@ export async function loginWithPassword(
 
 export async function resetPassword(payload: {
   requestId: string;
-  otp: string;
+  otp?: string;
+  idToken?: string;
   accountType: 'CANDIDATE' | 'EMPLOYER';
   password: string;
 }) {
   return request<{ message: string }>('/auth/password/reset', {
+    method: 'POST',
+    auth: false,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function checkResetSmsPhone(payload: { requestId: string; phone: string }) {
+  return request<{ matched: boolean }>('/auth/password/reset/sms-check', {
     method: 'POST',
     auth: false,
     body: JSON.stringify(payload),

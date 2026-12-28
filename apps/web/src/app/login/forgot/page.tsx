@@ -4,15 +4,19 @@ import { FormEvent, Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AuthField, authFieldDescribedBy } from '@/components/auth/AuthField';
-import { EyeIcon, LockIcon, MailIcon } from '@/components/auth/AuthIcons';
+import { EyeIcon, LockIcon, MailIcon, PhoneIcon } from '@/components/auth/AuthIcons';
 import { AuthRoleSwitch } from '@/components/auth/AuthRoleSwitch';
 import { AuthScreen } from '@/components/auth/AuthScreen';
+import { OtpChannelLoader } from '@/components/auth/OtpChannelLoader';
 import { OtpInput } from '@/components/OtpInput';
+import { PhoneField } from '@/components/PhoneField';
 import { parseAccountKind } from '@/components/RoleToggle';
 import { Button } from '@/components/ui/Button';
 import { authErrorMessage } from '@/lib/auth-errors';
-import { requestOtp } from '@/lib/api';
+import { checkResetSmsPhone, requestOtp } from '@/lib/api';
+import { clearFirebaseOtp, confirmFirebaseOtp, isFirebaseConfigured, sendFirebaseOtp } from '@/lib/firebase';
 import { submitPasswordReset } from '@/lib/password-reset';
+import { COUNTRIES, DEFAULT_COUNTRY, formatPhoneDisplay, isValidNational, toE164 } from '@/lib/phone';
 import { validateEmailAddress } from '@/lib/validation';
 import {
   REGISTRATION_PASSWORD_HINT,
@@ -21,7 +25,7 @@ import {
   type LoginAccountType,
 } from '@careerbridge/shared';
 
-type ErrorField = 'email' | 'otp' | 'password' | 'confirm' | null;
+type ErrorField = 'email' | 'mobile' | 'otp' | 'password' | 'confirm' | null;
 
 const ERROR_ID = 'forgot-error';
 
@@ -29,7 +33,11 @@ function ForgotPasswordBody() {
   const router = useRouter();
   const params = useSearchParams();
   const [role, setRole] = useState<AccountKind>(() => parseAccountKind(params.get('role')));
-  const [step, setStep] = useState<'request' | 'reset'>('request');
+  const [step, setStep] = useState<'request' | 'sms' | 'reset'>('request');
+  const [dial, setDial] = useState<string>(DEFAULT_COUNTRY.dial);
+  const [national, setNational] = useState('');
+  const [smsMode, setSmsMode] = useState(false);
+  const [smsProof, setSmsProof] = useState<{ otp: string; idToken: string } | null>(null);
   const [email, setEmail] = useState('');
   const [requestId, setRequestId] = useState('');
   const [otp, setOtp] = useState('');
@@ -57,11 +65,18 @@ function ForgotPasswordBody() {
     setMessage('');
   }
 
+  function clearSms() {
+    setSmsMode(false);
+    setSmsProof(null);
+    clearFirebaseOtp();
+  }
+
   function selectRole(next: LoginAccountType) {
     setRole(next);
     setStep('request');
     setRequestId('');
     setOtp('');
+    clearSms();
     clearFeedback();
     router.replace(`/login/forgot?role=${next.toLowerCase()}`, { scroll: false });
   }
@@ -84,6 +99,11 @@ function ForgotPasswordBody() {
       });
       setRequestId(result.requestId);
       setOtp('');
+      clearSms();
+      if (result.firebaseRequired === true) {
+        setStep('sms');
+        return;
+      }
       setStep('reset');
       setMessage(
         result.devOtp
@@ -103,11 +123,40 @@ function ForgotPasswordBody() {
     void sendCode();
   }
 
+  async function onSendSms(event: FormEvent) {
+    event.preventDefault();
+    clearFeedback();
+    const country = COUNTRIES.find((item) => item.dial === dial) || DEFAULT_COUNTRY;
+    if (!isValidNational(country.maxLength, national)) {
+      fail(`Enter a valid ${country.maxLength}-digit mobile number.`, 'mobile');
+      return;
+    }
+    if (!isFirebaseConfigured()) {
+      fail('Mobile verification is temporarily unavailable. Please try again later.');
+      return;
+    }
+    const phone = toE164(dial, national);
+    setLoading(true);
+    try {
+      await checkResetSmsPhone({ requestId, phone });
+      await sendFirebaseOtp(phone);
+      setSmsMode(true);
+      setSmsProof(null);
+      setOtp('');
+      setStep('reset');
+      setMessage(`We sent an SMS code to ${formatPhoneDisplay(phone)}.`);
+    } catch (err) {
+      fail(authErrorMessage(err, 'request'), 'mobile');
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function onReset(event: FormEvent) {
     event.preventDefault();
     clearFeedback();
     if (otp.trim().length !== 6) {
-      fail('Enter the 6-digit OTP from your email.', 'otp');
+      fail('Enter the 6-digit OTP.', 'otp');
       return;
     }
     const passwordProblem = registrationPasswordError(password);
@@ -121,7 +170,16 @@ function ForgotPasswordBody() {
     }
     setLoading(true);
     try {
-      router.replace(await submitPasswordReset({ requestId, otp: otp.trim(), accountType: role, password }));
+      const code = otp.trim();
+      let proof: { otp: string } | { idToken: string } = { otp: code };
+      if (smsMode) {
+        // Firebase consumes the SMS code on confirm, so reuse its token if the reset call has to be retried.
+        const idToken = smsProof?.otp === code ? smsProof.idToken : await confirmFirebaseOtp(code);
+        if (!idToken) throw Object.assign(new Error('Please request a new OTP.'), { code: 'OTP_EXPIRED' });
+        setSmsProof({ otp: code, idToken });
+        proof = { idToken };
+      }
+      router.replace(await submitPasswordReset({ requestId, ...proof, accountType: role, password }));
     } catch (err) {
       fail(authErrorMessage(err, 'reset'));
     } finally {
@@ -132,6 +190,7 @@ function ForgotPasswordBody() {
   function changeEmail() {
     setStep('request');
     setOtp('');
+    clearSms();
     setPassword('');
     setConfirm('');
     clearFeedback();
@@ -152,9 +211,12 @@ function ForgotPasswordBody() {
       <p className="au-sub">
         {step === 'request'
           ? 'Enter your email to continue.'
-          : 'Enter the OTP, then set and verify your new password.'}
+          : step === 'sms'
+            ? 'Confirm your registered mobile number to get the OTP by SMS.'
+            : 'Enter the OTP, then set and verify your new password.'}
       </p>
       <AuthRoleSwitch value={role} onChange={selectRole} label="Reset password for" />
+      {step === 'reset' ? <OtpChannelLoader /> : null}
 
       {step === 'request' ? (
         <form onSubmit={onRequestCode} className="cb-auth-form-stack" noValidate>
@@ -176,6 +238,39 @@ function ForgotPasswordBody() {
           <Button type="submit" loading={loading} loadingLabel="Sending…" className="w-full">
             Continue
           </Button>
+        </form>
+      ) : step === 'sms' ? (
+        <form onSubmit={onSendSms} className="cb-auth-form-stack" noValidate>
+          <AuthField
+            id="forgot-mobile"
+            label="Registered mobile number"
+            icon={<PhoneIcon />}
+            controlClassName={`cb-auth-field__control--phone ${errorField === 'mobile' ? 'is-error' : ''}`}
+          >
+            <div className="cb-auth-field__phone">
+              <PhoneField
+                id="forgot-mobile"
+                disabled={loading}
+                dial={dial}
+                national={national}
+                onDialChange={setDial}
+                onNationalChange={setNational}
+                hint=""
+              />
+            </div>
+          </AuthField>
+          {alert}
+          <Button type="submit" loading={loading} loadingLabel="Sending…" className="w-full">
+            Send SMS code
+          </Button>
+          <div className="au-alt">
+            <button type="button" className="au-link" disabled={loading} onClick={() => void sendCode()}>
+              Try again
+            </button>
+            <button type="button" className="au-link" disabled={loading} onClick={changeEmail}>
+              Use a different email
+            </button>
+          </div>
         </form>
       ) : (
         <form onSubmit={onReset} className="cb-auth-form-stack" noValidate>

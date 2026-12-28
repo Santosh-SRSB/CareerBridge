@@ -128,7 +128,7 @@ export class OtpWaterfallOrchestrator {
       }
     }
 
-    // --- FIREBASE (registration / OTP login only) ---
+    // --- FIREBASE (when the caller allows SMS fallback) ---
     if (input.allowFirebaseFallback && phone) {
       try {
         await this.prisma.otpDeliveryAttempt.create({

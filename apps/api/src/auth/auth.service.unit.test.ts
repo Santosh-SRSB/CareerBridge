@@ -791,6 +791,9 @@ describe('Auth DTO validation (global ValidationPipe settings)', () => {
       validate(ResetPasswordDto, { requestId: 'otp-request-id-1', otp: '123456', accountType: 'CANDIDATE', password: NEW_PASSWORD, role: 'x' }),
       BadRequestException,
     );
+    const resetBase = { requestId: 'otp-request-id-1', accountType: 'CANDIDATE', password: NEW_PASSWORD };
+    await validate(ResetPasswordDto, { ...resetBase, idToken: 'firebase-token' });
+    await assert.rejects(validate(ResetPasswordDto, resetBase), BadRequestException);
     await assert.rejects(validate(RequestOtpDto, { ...register(), password: undefined }), BadRequestException);
     await assert.rejects(validate(RequestOtpDto, { ...register(), fullName: undefined }), BadRequestException);
     await assert.rejects(validate(RequestOtpDto, { ...register(), email: undefined }), BadRequestException);
@@ -921,15 +924,75 @@ describe('OTP waterfall integration in AuthService', () => {
     );
   });
 
-  it('offers Firebase fallback only when the user supplied the mobile number', async () => {
+  it('offers Firebase fallback for mobile login and for password reset', async () => {
     const { svc, deliveries } = waterfallHarness([candidate()]);
     await svc.requestOtp({ channel: 'EMAIL', purpose: 'LOGIN', accountType: 'CANDIDATE', email: 'asha@example.test' } as any);
     await svc.requestOtp({ channel: 'MOBILE', purpose: 'LOGIN', accountType: 'CANDIDATE', phone: '+919800000001' } as any);
-    await svc.requestOtp({ channel: 'MOBILE', purpose: 'RESET_PASSWORD', accountType: 'CANDIDATE', phone: '+919800000001' } as any);
+    await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
     assert.deepEqual(
       deliveries.map((d) => d.allowFirebaseFallback),
-      [false, true, false],
+      [false, true, true],
     );
+  });
+
+  it('reset SMS fallback signals Firebase without revealing the stored phone', async () => {
+    const { svc } = waterfallHarness([candidate()], 'FIREBASE');
+    const result = await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    assert.equal((result as Row).firebaseRequired, true);
+    assert.equal(JSON.stringify(result).includes('9800000001'), false);
+    assert.equal('maskedDestination' in result, false);
+  });
+
+  it('reset SMS fallback checks the typed number and counts mismatches', async () => {
+    const { svc, otpRequests } = waterfallHarness([candidate()], 'FIREBASE');
+    const { requestId } = await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    await assert.rejects(
+      svc.checkResetSmsPhone({ requestId, phone: '+919800000002' }),
+      (err) => errorCode(err) === 'VALIDATION_ERROR',
+    );
+    assert.equal(otpRequests[0].attemptCount, 1);
+    assert.deepEqual(await svc.checkResetSmsPhone({ requestId, phone: '+919800000001' }), { matched: true });
+  });
+
+  it('reset SMS check is refused outside SMS fallback', async () => {
+    const { svc } = waterfallHarness([candidate()]);
+    const { requestId } = await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    await assert.rejects(
+      svc.checkResetSmsPhone({ requestId, phone: '+919800000001' }),
+      (err) => errorCode(err) === 'INVALID_OTP',
+    );
+  });
+
+  it('reset SMS fallback accepts only a Firebase token for the account phone and keeps its identity', async () => {
+    const user = candidate();
+    const { svc, deliveries } = waterfallHarness([user], 'FIREBASE');
+    const { requestId } = await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    const base = { requestId, accountType: 'CANDIDATE' as const, password: NEW_PASSWORD };
+    await assert.rejects(svc.resetPassword({ ...base, otp: deliveries[0].otpCode }), (err) => errorCode(err) === 'INVALID_OTP');
+    await assert.rejects(svc.resetPassword({ ...base, idToken: '+919800000002' }), (err) => errorCode(err) === 'INVALID_OTP');
+    await assert.rejects(
+      svc.resetPassword({ ...base, accountType: 'EMPLOYER', idToken: '+919800000001' }),
+      (err) => errorCode(err) === 'INVALID_OTP',
+    );
+    await svc.resetPassword({ ...base, idToken: '+919800000001' });
+    assert.notEqual(user.passwordHash, 'x');
+    assert.equal(user.externalAuthId, 'ext-cand');
+  });
+
+  it('an email-delivered reset does not accept a Firebase ID token', async () => {
+    const { svc } = waterfallHarness([candidate()]);
+    const { requestId } = await svc.requestOtp(resetRequest('CANDIDATE', 'asha@example.test') as any);
+    await assert.rejects(
+      svc.resetPassword({ requestId, idToken: '+919800000001', accountType: 'CANDIDATE', password: NEW_PASSWORD }),
+      (err) => errorCode(err) === 'INVALID_OTP',
+    );
+  });
+
+  it('a decoy reset never offers SMS fallback', async () => {
+    const { svc, deliveries } = waterfallHarness([candidate()], 'FIREBASE');
+    const result = await svc.requestOtp(resetRequest('CANDIDATE', 'nobody@example.test') as any);
+    assert.equal('firebaseRequired' in result, false);
+    assert.equal(deliveries.length, 0);
   });
 
   it('a reset code cannot be applied to a different account type', async () => {
