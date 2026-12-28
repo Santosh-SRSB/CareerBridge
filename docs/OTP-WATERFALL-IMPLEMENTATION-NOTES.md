@@ -18,7 +18,8 @@ Intentional security improvements that stay on when the flag is off: prior-chall
 ## Delivery and verification rules
 
 - Login and password reset always send to the email and phone stored on the account.
-- Firebase SMS fallback is offered for registration and for login started with a mobile number. Login started with an email stops after WhatsApp, because the stored phone is never sent to the browser.
+- Firebase SMS fallback is offered for registration, for login started with a mobile number, and for password reset. Login started with an email stops after WhatsApp, because the stored phone is never sent to the browser.
+- Password reset follows Email → WhatsApp → SMS. On SMS fallback the response adds `firebaseRequired: true`; the user types the account's mobile number, `POST /auth/password/reset/sms-check` confirms it, and the reset is completed with a Firebase `idToken` for that number. `externalAuthId` is never changed.
 - A challenge in Firebase fallback is verified only with a Firebase ID token for that phone.
 - Verification claims the challenge before issuing a session.
 - A reset code works only for the account type it was requested for.

@@ -347,17 +347,21 @@ export class AuthService {
         otpCode,
         expiresIn: OTP_TTL_SECONDS,
         // The browser can only start Firebase SMS for a number the user typed; never reveal a stored one.
+        // Reset asks the user to type the account's number and checks it with checkResetSmsPhone.
         allowFirebaseFallback:
           Boolean(phone) &&
-          (dto.purpose === 'REGISTER' || (dto.purpose === 'LOGIN' && channel === 'MOBILE')),
+          (dto.purpose === 'REGISTER' ||
+            dto.purpose === 'RESET_PASSWORD' ||
+            (dto.purpose === 'LOGIN' && channel === 'MOBILE')),
         revealDevOtp: revealOtp,
       });
       if (dto.purpose === 'RESET_PASSWORD') {
-        // Same public shape as honeypot — do not leak delivery channel for reset.
+        // Same public shape as honeypot, except the SMS fallback the browser has to start.
         return {
           requestId: delivered.requestId,
           expiresIn: delivered.expiresIn,
           message: RESET_GENERIC_MESSAGE,
+          ...(delivered.firebaseRequired && !this.isDevOtp() ? { firebaseRequired: true } : {}),
           ...(revealOtp && delivered.devOtp ? { devOtp: delivered.devOtp } : {}),
         };
       }
@@ -906,9 +910,71 @@ export class AuthService {
     return this.issueSession(user);
   }
 
+  /** Confirms the typed number belongs to a reset challenge in SMS fallback, without revealing the stored one. */
+  async checkResetSmsPhone(dto: { requestId: string; phone: string }) {
+    const request = await this.prisma.otpRequest.findUnique({ where: { id: dto.requestId } });
+    if (
+      !request ||
+      request.purpose !== 'RESET_PASSWORD' ||
+      request.activeDeliveryChannel !== 'FIREBASE' ||
+      request.verifiedAt ||
+      !request.phone ||
+      parseRegistration(request.payloadJson)?.honeypot
+    ) {
+      throw new HttpException(
+        { code: ErrorCode.INVALID_OTP, message: 'Request a new password-reset code and try again.' },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    if (request.expiresAt.getTime() < Date.now()) {
+      throw new HttpException({ code: ErrorCode.OTP_EXPIRED, message: OTP_EXPIRED_MESSAGE }, HttpStatus.BAD_REQUEST);
+    }
+    if (request.attemptCount >= MAX_VERIFY_ATTEMPTS) {
+      throw new HttpException(
+        {
+          code: ErrorCode.TOO_MANY_ATTEMPTS,
+          message: "You've reached the maximum number of attempts. Please request a new OTP.",
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (!samePhone(dto.phone, request.phone)) {
+      await this.prisma.otpRequest.update({
+        where: { id: request.id },
+        data: { attemptCount: { increment: 1 } },
+      });
+      throw new HttpException(
+        {
+          code: ErrorCode.VALIDATION_ERROR,
+          message: 'This mobile number is not linked to this account.',
+        },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    return { matched: true };
+  }
+
+  private async isResetFirebaseProof(
+    idToken: string | undefined,
+    request: { phone: string; createdAt: Date },
+  ) {
+    if (!idToken || !request.phone) return false;
+    const decoded = await this.firebase.verifyIdToken(idToken);
+    if (!decoded.phone_number || !samePhone(decoded.phone_number, request.phone)) return false;
+    const provider = decoded.firebase?.sign_in_provider;
+    if (provider && provider !== 'phone') return false;
+    // Only a phone sign-in made for this challenge counts.
+    if (typeof decoded.auth_time === 'number') {
+      const issuedFrom = Math.floor(request.createdAt.getTime() / 1000) - 60;
+      if (decoded.auth_time < issuedFrom) return false;
+    }
+    return true;
+  }
+
   async resetPassword(dto: {
     requestId: string;
-    otp: string;
+    otp?: string;
+    idToken?: string;
     accountType: 'CANDIDATE' | 'EMPLOYER';
     password: string;
   }) {
@@ -967,12 +1033,18 @@ export class AuthService {
     });
 
     const resetPayload = parseRegistration(request.payloadJson);
-    const otpOk =
-      Boolean(dto.otp) &&
-      Boolean(request.otpHash) &&
-      hashToken(dto.otp) === request.otpHash &&
+    const firebaseFallback = request.activeDeliveryChannel === 'FIREBASE';
+    const challengeOk =
       !resetPayload?.honeypot &&
       (!resetPayload?.accountType || resetPayload.accountType === dto.accountType);
+    const serverOtpOk =
+      (!firebaseFallback || this.isDevOtp()) &&
+      Boolean(dto.otp) &&
+      Boolean(request.otpHash) &&
+      hashToken(dto.otp || '') === request.otpHash;
+    const otpOk =
+      challengeOk &&
+      (serverOtpOk || (firebaseFallback && (await this.isResetFirebaseProof(dto.idToken, request))));
     if (!otpOk) {
       throw new HttpException(
         {
@@ -1003,6 +1075,12 @@ export class AuthService {
               : 'No account found for this email or number.',
         },
         HttpStatus.NOT_FOUND,
+      );
+    }
+    if (firebaseFallback && !samePhone(user.phone || '', request.phone)) {
+      throw new HttpException(
+        { code: ErrorCode.INVALID_OTP, message: 'Verification rejected' },
+        HttpStatus.BAD_REQUEST,
       );
     }
 
@@ -1354,6 +1432,11 @@ function isPrismaUniqueViolation(err: unknown) {
     'code' in err &&
     (err as { code?: string }).code === 'P2002'
   );
+}
+
+function samePhone(a: string, b: string) {
+  const left = a.replace(/\D/g, '');
+  return Boolean(left) && left === b.replace(/\D/g, '');
 }
 
 function normalizeLoginPhone(value: string) {

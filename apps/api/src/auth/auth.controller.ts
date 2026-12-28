@@ -7,7 +7,7 @@ import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { PasswordLoginDto } from './dto/password-login.dto';
 import { EmployerRegisterDto } from './dto/employer-register.dto';
 import { RefreshDto } from './dto/refresh.dto';
-import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ResetPasswordDto, ResetSmsCheckDto } from './dto/reset-password.dto';
 import { AdminLoginDto } from './dto/admin-login.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -57,6 +57,13 @@ export class AuthController {
   @Post('password/reset')
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.auth.resetPassword(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Post('password/reset/sms-check')
+  checkResetSmsPhone(@Body() dto: ResetSmsCheckDto) {
+    return this.auth.checkResetSmsPhone(dto);
   }
 
   @Public()

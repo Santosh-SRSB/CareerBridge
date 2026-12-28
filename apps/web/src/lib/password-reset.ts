@@ -7,7 +7,7 @@ export function passwordResetDoneHref(role: LoginAccountType) {
 }
 
 /**
- * Sets the new password with the emailed OTP and returns where to go next. A 2xx is the success signal;
+ * Sets the new password with the OTP (or SMS Firebase token) and returns where to go next. A 2xx is the success signal;
  * the response body (`{ message }`) is informational and is not read, so a body-shape change cannot turn a
  * completed reset into an error after the password has already been changed.
  */
